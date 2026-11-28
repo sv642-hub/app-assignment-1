@@ -4,8 +4,8 @@ The scripts live in `deploy/`. Run them on the CPU instance, from the checkout. 
 
 ## One-time setup
 
-1. Point a public DNS name at the instance and open ports 80 and 443 in the Jetstream2 security group. Nothing else needs to be open to the internet except SSH.
-2. `cp env/deploy.env.example env/deploy.env`, set `SITE_ADDRESS` to that name, and set `BACKUP_REMOTE` to a place that is not this instance.
+1. The public DNS name is `team-3.cis240466.projects.jetstream-cloud.org` (the CPU gateway instance; `gateway-gpu...` is the GPU host, do not use it). Check it resolves to the gateway's public IP, and open ports 80 and 443 in the Jetstream2 security group. Nothing else needs to be open to the internet except SSH.
+2. `cp env/deploy.env.example env/deploy.env`, the example already has `SITE_ADDRESS=team-3.cis240466.projects.jetstream-cloud.org` and `BACKUP_REMOTE=exouser@10.1.82.72:backups` (the GPU host, over the private network). On the GPU host run `mkdir -p ~/backups`, and make sure the CPU instance's key can ssh there (`ssh exouser@10.1.82.72 true`); if it needs a specific key, set `BACKUP_SCP_OPTS=-i ~/.ssh/<key>`.
 3. Check the stack file: `SITE_ADDRESS=<name> IMAGE_TAG=x docker compose -f compose.yml -f compose.https.yml -f compose.release.yml config | grep -A6 ports:`. You should see only `80` and `443`.
 
 ## Deploy a release
@@ -33,6 +33,16 @@ deploy/backup.sh
 ```
 
 You should see `Checked: pg_restore reads N entries`, then the file path. The file is mode 600 in `~/backups`, copied to `BACKUP_REMOTE` with scp (a warning says so when that is unset), and the newest 14 are kept. A deploy takes one itself.
+
+### Copy the latest backup to your Mac (before the demo)
+
+Run on your Mac. It pulls the newest dump from the GPU host, using your Jetstream2 key and the GPU host's public IP:
+
+```bash
+mkdir -p ~/jetstream-backups && scp -i ~/.ssh/jetstream2_ed25519 "exouser@149.165.171.173:backups/$(ssh -i ~/.ssh/jetstream2_ed25519 exouser@149.165.171.173 'ls -t backups | head -1')" ~/jetstream-backups/
+```
+
+You should see the dump's file name with 100%, and the file in `~/jetstream-backups`.
 
 ## Restore
 
