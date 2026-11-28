@@ -11,12 +11,20 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = ROOT / "deploy/autostart"
 PREFLIGHT = UNITS / "gpu-preflight.sh"
+CPU_COMPOSE = UNITS / "cpu-compose.sh"
 GPU = (
     "/usr/bin/docker compose -f compose.gpu.yml --env-file env/gpu.env "
     "-p smart-gateway-gpu"
 )
 CPU = "/usr/bin/docker compose -p PROJECT_NAME"
 UNIT_FILES = [("smart-gateway-gpu.service", GPU), ("smart-gateway-cpu.service", CPU)]
+# What ExecStart runs: the CPU unit starts through cpu-compose.sh, which adds
+# compose.real.yml and the key when env/.env asks for real Qwen.
+STARTS = {
+    "smart-gateway-gpu.service": GPU,
+    "smart-gateway-cpu.service": "CHECKOUT_DIR/deploy/autostart/cpu-compose.sh"
+    " -p PROJECT_NAME",
+}
 IP = "10.1.82.72"
 
 
@@ -52,7 +60,7 @@ def test_units_stop_then_start_the_stack_in_order(name, compose):
     # replaced by an ordered start that waits for health.
     assert service["ExecStartPre"][-1] == f"{compose} down"
     (start,) = service["ExecStart"]
-    assert start.startswith(f"{compose} up -d --wait --wait-timeout ")
+    assert start.startswith(f"{STARTS[name]} up -d --wait --wait-timeout ")
     # A boot start uses the images of the last deploy: it never builds or pulls.
     assert "--no-build" in start.split() and "--pull never" in start
     assert "--build" not in start.split()
@@ -321,3 +329,128 @@ def test_preflight_waits_for_what_comes_up_after_boot(host):
         text=True,
     )
     assert (result.returncode, result.stderr) == (0, "")
+
+
+# --- cpu-compose.sh, run against a stubbed `docker` ---
+
+KEY = "k" * 64
+
+
+@pytest.fixture
+def cpu(tmp_path):
+    """A CPU checkout with a key file and a `docker` that reports what it got."""
+    checkout, bin_dir = tmp_path / "checkout", tmp_path / "bin"
+    (checkout / "env").mkdir(parents=True)
+    bin_dir.mkdir()
+    key_file = tmp_path / "vllm_api_key"
+    key_file.write_text(KEY + "\n")
+    # Prints its arguments, and whether the key it got is the right one,
+    # never the key itself.
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        'echo "args: $*"\n'
+        f'if [ "${{APP_VLLM_API_KEY-unset}}" = "{KEY}" ]; then echo "key: ok"\n'
+        'elif [ "${APP_VLLM_API_KEY-unset}" = unset ]; then echo "key: unset"\n'
+        'else echo "key: wrong"; fi\n'
+    )
+    (bin_dir / "docker").chmod(0o755)
+
+    class Cpu:
+        def __init__(self):
+            self.checkout, self.key_file = checkout, key_file
+
+        def env(self, text):
+            (checkout / "env/.env").write_text(text)
+
+        def run(self, *args):
+            return subprocess.run(
+                ["sh", str(CPU_COMPOSE), *args],
+                cwd=checkout,
+                env={
+                    "PATH": f"{bin_dir}:/usr/bin:/bin",
+                    "HOME": str(tmp_path / "home"),
+                    "VLLM_API_KEY_FILE": str(key_file),
+                },
+                capture_output=True,
+                text=True,
+            )
+
+    return Cpu()
+
+
+def test_cpu_compose_is_executable_and_never_prints_the_key():
+    assert CPU_COMPOSE.stat().st_mode & 0o111, "cpu-compose.sh must be executable"
+    text = CPU_COMPOSE.read_text()
+    assert "set -x" not in text and 'echo "$APP_VLLM_API_KEY' not in text
+
+
+@needs_sh
+@pytest.mark.parametrize(
+    "env", [None, "", "APP_PROVIDER_MODE=mock\n", "APP_JEV_MODE=real\n"]
+)
+def test_cpu_compose_runs_compose_yml_alone_without_real_qwen(cpu, env):
+    if env is not None:
+        cpu.env(env)
+    result = cpu.run("-p", "app-assignment-1", "up", "-d", "--wait")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "args: compose -f compose.yml -p app-assignment-1 up -d --wait",
+        "key: unset",
+    ]
+
+
+@needs_sh
+@pytest.mark.parametrize(
+    "line",
+    [
+        "APP_PROVIDER_MODE=real",
+        "APP_PROVIDER_MODE=real\r",
+        "export APP_PROVIDER_MODE=real",
+        "APP_PROVIDER_MODE='real'",
+        'APP_PROVIDER_MODE="real"  # testers on real Qwen',
+        "APP_PROVIDER_MODE = real",
+        # The last line wins, as in Compose.
+        "APP_PROVIDER_MODE=mock\nAPP_PROVIDER_MODE=real",
+    ],
+)
+def test_cpu_compose_adds_real_qwen_and_the_key(cpu, line):
+    cpu.env(f"APP_JEV_MODE=real\n{line}\nAPP_ENVIRONMENT=production\n")
+    result = cpu.run("-p", "app-assignment-1", "up", "-d", "--wait")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "args: compose -f compose.yml -f compose.real.yml"
+        " -p app-assignment-1 up -d --wait",
+        "key: ok",
+    ]
+    assert KEY not in result.stdout + result.stderr
+
+
+@needs_sh
+def test_cpu_compose_switches_back_to_the_mocks(cpu):
+    cpu.env("APP_PROVIDER_MODE=real\nAPP_PROVIDER_MODE=mock\n")
+    assert "compose.real.yml" not in cpu.run("up", "-d").stdout
+
+
+@needs_sh
+@pytest.mark.parametrize("key_file", ["missing", "empty"])
+def test_cpu_compose_refuses_real_qwen_without_the_key(cpu, key_file):
+    # Starting the mocks instead would put testers back on them with no sign.
+    cpu.env("APP_PROVIDER_MODE=real\n")
+    if key_file == "missing":
+        cpu.key_file.unlink()
+    else:
+        cpu.key_file.write_text("")
+    result = cpu.run("-p", "app-assignment-1", "up", "-d")
+    assert result.returncode == 1
+    assert "args:" not in result.stdout
+    assert "vLLM key file" in result.stderr and "is missing or empty" in result.stderr
+
+
+def test_cpu_unit_gets_the_key_file_from_the_install():
+    service = unit("smart-gateway-cpu.service")["Service"]
+    assert service["Environment"] == ["VLLM_API_KEY_FILE=KEY_FILE"]
+    readme = (ROOT / "README.md").read_text()
+    # The README's install command fills in all three placeholders.
+    for placeholder in ("CHECKOUT_DIR", "PROJECT_NAME", "KEY_FILE"):
+        assert f'-e "s|{placeholder}|' in readme, placeholder
+    assert "s|KEY_FILE|$HOME/.vllm_api_key|g" in readme

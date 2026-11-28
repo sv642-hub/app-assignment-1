@@ -661,6 +661,14 @@ APP_VLLM_API_KEY="$(cat ~/.vllm_api_key)" \
 
 Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends.
 
+That command lasts until the next reboot or unshelve, when the [start-at-boot unit](#start-at-boot) starts the stack again. To keep real Qwen, also set `APP_PROVIDER_MODE=real` in `env/.env`. The unit starts the stack through [`cpu-compose.sh`](deploy/autostart/cpu-compose.sh), which adds `compose.real.yml` and reads the key from `~/.vllm_api_key` when `env/.env` says `real`, so the stack comes back on real Qwen. If the key file is missing, the unit fails and says why; it never falls back to the mocks quietly. A plain `docker compose up` without `compose.real.yml` fails too, since the gateway refuses `real` without a key. To start or restart by hand the way the unit does:
+
+```bash
+deploy/autostart/cpu-compose.sh -p PROJECT up -d --wait
+```
+
+To go back to the mocks, set `APP_PROVIDER_MODE=mock` in `env/.env` and run the same command.
+
 **Check that the servers are not public**, from your laptop. This must fail:
 
 ```bash
@@ -681,7 +689,7 @@ Both instances get shelved to save allocation. A systemd unit on each starts its
 
 | Instance | Unit | What it starts |
 | --- | --- | --- |
-| CPU | `smart-gateway-cpu.service` | `compose.yml` under the project name it already runs as, from the images of the last deploy (no build) |
+| CPU | `smart-gateway-cpu.service` | `compose.yml` under the project name it already runs as, from the images of the last deploy (no build); with `APP_PROVIDER_MODE=real` in `env/.env`, also `compose.real.yml` and the vLLM key from `~/.vllm_api_key` (see [Real Qwen in Compose](#real-qwen-in-compose)) |
 | GPU | `smart-gateway-gpu.service` | `compose.gpu.yml` as project `smart-gateway-gpu`, `vllm-small` first, then `vllm-large` |
 
 Each unit runs `down` and then `up -d --wait`, so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
@@ -699,6 +707,7 @@ On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and t
 # CPU instance, in the folder that `docker compose ls` shows; PROJECT is its NAME
 PROJECT=app-assignment-1
 sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" \
+  -e "s|KEY_FILE|$HOME/.vllm_api_key|g" \
   deploy/autostart/smart-gateway-cpu.service \
   | sudo tee /etc/systemd/system/smart-gateway-cpu.service >/dev/null
 sudo systemctl daemon-reload
@@ -727,7 +736,9 @@ sudo systemctl restart smart-gateway-gpu
 
 To run the GPU checks by hand, from the checkout: `deploy/autostart/gpu-preflight.sh && echo ready`.
 
-Deploying an update does not change: `git pull` and `docker compose -p app-assignment-1 up -d --build --wait` as above. The next boot starts the newly built images. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
+**Updating an installed unit**, after a change to its file: run the same `sed ... | sudo tee` and `sudo systemctl daemon-reload` again. That doesn't restart the stack; the new unit is used from the next start. A CPU unit installed before `cpu-compose.sh` existed starts `compose.yml` only, so reinstall it before you set `APP_PROVIDER_MODE=real` in `env/.env`.
+
+Deploying an update does not change: `git pull` and `docker compose -p app-assignment-1 up -d --build --wait` as above. With `APP_PROVIDER_MODE=real` in `env/.env`, build through the script instead, so the key and `compose.real.yml` come along: `deploy/autostart/cpu-compose.sh -p app-assignment-1 up -d --build --wait`. The next boot starts the newly built images. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
 
 ## Offline evaluation
 
