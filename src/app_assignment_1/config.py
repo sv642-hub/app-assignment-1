@@ -91,6 +91,14 @@ class Settings(BaseSettings):
     jev_input_price_per_million_usd: float | None = Field(
         default=None, ge=0, allow_inf_nan=False
     )
+    # The second Jev call, after the model answers: Jev sees the message and the
+    # reply and answers the route and intent questions again, plus whether the
+    # reply fits. One extra Jev call per request, so it is off by default. It
+    # runs after the reply is built and never delays the customer.
+    jev_reply_check_enabled: bool = False
+    jev_reply_check_timeout_seconds: float = Field(default=10, gt=0, le=60)
+    # Second calls running at once; more are skipped, not queued.
+    jev_reply_check_max_in_flight: int = Field(default=8, ge=1, le=1000)
     jev_breaker_failures: int = Field(default=5, ge=1, le=1000)
     jev_breaker_cooldown_seconds: float = Field(default=30, gt=0, le=3600)
     # Bearer token for the operator routes (auth.py). Unset, empty or blank:
@@ -103,8 +111,24 @@ class Settings(BaseSettings):
     # The key both vLLM servers require (VLLM_API_KEY in env/gpu.env), sent as a
     # bearer token. Server-side secret: set it only in the real env file.
     vllm_api_key: SecretStr | None = None
+    # Escalation (confidence.py): when the small model's reply passes the
+    # format check but its intent confidence is below the threshold, the
+    # large model answers too and its reply is used if it passes the format
+    # check. Off by default: the threshold is a placeholder until set from dev
+    # data. The score and would-be escalations are still reported with it off.
+    escalation_enabled: bool = False
+    escalation_threshold: float = Field(default=0.5, ge=0, le=1)
     request_deadline_seconds: float = Field(default=45, gt=0, le=600)
     alternate_reserve_seconds: float = Field(default=15, gt=0, le=600)
+    # Longest one call to a model may take while the other model could still
+    # answer. Real medians are 0.37 s (small) and 0.85 s (large), so 6 s is
+    # several times the slowest healthy reply; a hung model costs the customer
+    # this long, not the whole first-attempt budget.
+    attempt_timeout_seconds: float = Field(default=6, gt=0, le=600)
+    # This many timeouts in a row disable the model without waiting for
+    # monitor_min_samples, so a hang is caught in about
+    # attempt_timeout_seconds x monitor_timeout_streak.
+    monitor_timeout_streak: int = Field(default=3, ge=1, le=1000)
 
     @model_validator(mode="after")
     def min_samples_fit_window(self) -> "Settings":
@@ -192,11 +216,22 @@ class Settings(BaseSettings):
                 "provider_mode 'real' needs APP_VLLM_SMALL_BASE_URL and "
                 "APP_VLLM_LARGE_BASE_URL"
             )
-        if (
-            self.vllm_api_key is None
-            or not self.vllm_api_key.get_secret_value().strip()
-        ):
+        # Stored stripped, like the operator token: the client sends it as
+        # "Bearer <key>", and vLLM compares that header exactly. A key read
+        # with $(cat file) keeps a CRLF file's "\r", and padding gives a 401.
+        value = (
+            "" if self.vllm_api_key is None else self.vllm_api_key.get_secret_value()
+        ).strip()
+        if not value:
             raise ValueError("provider_mode 'real' needs APP_VLLM_API_KEY")
+        # Printable ASCII with no spaces: anything else cannot go in the header
+        # or never matches vLLM's key.
+        if not all("!" <= char <= "~" for char in value):
+            raise ValueError(
+                "APP_VLLM_API_KEY must be printable ASCII with no spaces or "
+                "control characters inside it"
+            )
+        self.vllm_api_key = SecretStr(value)
         return self
 
 

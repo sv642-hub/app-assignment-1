@@ -69,6 +69,12 @@ class Trace(StrictModel):
     # Groups requests by the settings and config files that answered them.
     # None on requests saved before it existed.
     settings_version: str | None = None
+    # The small model's intent confidence (confidence.py), when it answered
+    # and gave one. Kept when the large model then answered instead.
+    escalation_score: float | None = Field(default=None, ge=0, le=1)
+    # The large model answered because the small model's score was below the
+    # threshold.
+    escalated: bool = False
 
 
 class ChatResponse(StrictModel):
@@ -122,7 +128,7 @@ class BackendConfig(StrictModel):
     route: Route
     latency_ms: int = Field(ge=0, le=5000)
     available: bool = True
-    # Share of mock replies corrupted on purpose, to exercise the controller.
+    # Share of mock replies given an invented policy fact, to exercise the controller.
     fault_rate: float = Field(default=0, ge=0, le=1)
     # Share of mock calls that raise on purpose, to simulate an outage.
     error_rate: float = Field(default=0, ge=0, le=1)
@@ -130,18 +136,42 @@ class BackendConfig(StrictModel):
     # purpose. The reply passes the format check; only the semantic monitor
     # sees it.
     label_swap_rate: float = Field(default=0, ge=0, le=1)
+    # Share of mock calls that never answer, to simulate a hung model. The call
+    # waits until the gateway cuts it off.
+    hang_rate: float = Field(default=0, ge=0, le=1)
+    # Share of mock calls held for slow_seconds more on purpose, to exercise
+    # the request deadline and the time kept back for the other model.
+    slow_rate: float = Field(default=0, ge=0, le=1)
+    slow_seconds: float = Field(default=0, ge=0, le=120)
+    # Share of mock replies replaced by a well-formed `unknown` on purpose, as a
+    # bad prompt would give. It passes the format check; only the semantic
+    # monitor can see it, and only acts on it with semantic actions on.
+    bad_prompt_rate: float = Field(default=0, ge=0, le=1)
 
 
-FaultKind = Literal["none", "outage", "bad_format", "label_swap"]
+FaultKind = Literal[
+    "none", "outage", "bad_format", "label_swap", "hang", "slow", "bad_prompt"
+]
 
 
 class FaultRequest(StrictModel):
-    """Set one simulated fault on one mock model. `none` clears all three."""
+    """Set one simulated fault on one mock model. `none` clears them all."""
 
     model: BackendName
     fault: FaultKind
     # Share of calls the fault hits; ignored for `none`.
-    rate: float = Field(default=1, ge=0, le=1)
+    rate: float = Field(default=1, ge=0, le=1, allow_inf_nan=False)
+    # How long `slow` holds each call it hits, on top of the usual latency.
+    # Required for `slow`; not allowed for any other fault, not even as null.
+    seconds: float | None = Field(default=None, gt=0, le=120, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def seconds_only_for_slow(self) -> "FaultRequest":
+        if self.fault == "slow" and self.seconds is None:
+            raise ValueError("The slow fault needs seconds")
+        if self.fault != "slow" and "seconds" in self.model_fields_set:
+            raise ValueError("Only the slow fault takes seconds")
+        return self
 
 
 JevFaultKind = Literal["none", "outage", "slow"]
@@ -350,6 +380,16 @@ class JevUsage(StrictModel):
     output_tokens: int = Field(ge=0)
     # Input tokens times APP_JEV_INPUT_PRICE_PER_MILLION_USD; Jev does not
     # charge for output tokens. None while the price is unset.
+    estimated_cost_usd: float | None = Field(default=None, ge=0)
+
+
+class ReplyCheckUsage(StrictModel):
+    """Second Jev calls (reply checks) that returned an answer since start."""
+
+    enabled: bool
+    answered_calls: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
     estimated_cost_usd: float | None = Field(default=None, ge=0)
 
 

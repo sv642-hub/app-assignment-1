@@ -10,7 +10,7 @@
   "editable": false,
   "refresh": "30s",
   "time": {
-    "from": "now-1h",
+    "from": "now-15m",
     "to": "now"
   },
   "graphTooltip": 1,
@@ -504,7 +504,7 @@
     },
     {
       "type": "row",
-      "title": "Latency (percentiles, per model)",
+      "title": "Latency",
       "collapsed": false,
       "panels": [],
       "id": 9,
@@ -517,7 +517,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Request latency percentiles by model",
+      "title": "Request latency by model (p50 and p95)",
       "description": "Whole gateway time for answered requests: Jev, model, checks.",
       "datasource": {
         "type": "prometheus",
@@ -541,30 +541,8 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "histogram_quantile(0.9, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
-          "legendFormat": "p90 {{model}}",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
           "expr": "histogram_quantile(0.95, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
           "legendFormat": "p95 {{model}}",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "D",
-          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
-          "legendFormat": "p99 {{model}}",
           "instant": false,
           "range": true
         }
@@ -589,11 +567,8 @@
       },
       "options": {
         "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ]
+          "displayMode": "list",
+          "placement": "bottom"
         },
         "tooltip": {
           "mode": "multi",
@@ -604,287 +579,382 @@
       "gridPos": {
         "x": 0,
         "y": 10,
-        "w": 12,
+        "w": 24,
         "h": 8
       }
     },
     {
-      "type": "timeseries",
-      "title": "Qwen call latency percentiles by model",
-      "description": "Only the call to the model, so Jev time is not mixed in.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
+      "type": "row",
+      "title": "Latency detail",
+      "collapsed": true,
+      "panels": [
         {
+          "type": "timeseries",
+          "title": "Request latency percentiles by model",
+          "description": "Whole gateway time for answered requests: Jev, model, checks.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
-          "legendFormat": "p50 {{model}}",
-          "instant": false,
-          "range": true
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "p50 {{model}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "histogram_quantile(0.9, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "p90 {{model}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "C",
+              "expr": "histogram_quantile(0.95, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "p95 {{model}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "D",
+              "expr": "histogram_quantile(0.99, sum by (le, model) (rate(gateway_chat_answer_latency_seconds_bucket{model=~\"$model\"}[$__rate_interval])))",
+              "legendFormat": "p99 {{model}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 12,
+          "gridPos": {
+            "x": 0,
+            "y": 19,
+            "w": 12,
+            "h": 8
+          }
         },
         {
+          "type": "timeseries",
+          "title": "Qwen call latency percentiles by model",
+          "description": "Only the call to the model, so Jev time is not mixed in.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "B",
-          "expr": "histogram_quantile(0.9, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
-          "legendFormat": "p90 {{model}}",
-          "instant": false,
-          "range": true
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
+              "legendFormat": "p50 {{model}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "histogram_quantile(0.9, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
+              "legendFormat": "p90 {{model}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "C",
+              "expr": "histogram_quantile(0.95, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
+              "legendFormat": "p95 {{model}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "D",
+              "expr": "histogram_quantile(0.99, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
+              "legendFormat": "p99 {{model}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 13,
+          "gridPos": {
+            "x": 12,
+            "y": 19,
+            "w": 12,
+            "h": 8
+          }
         },
         {
+          "type": "timeseries",
+          "title": "Request latency percentiles, all requests incl. 503s",
+          "description": "Not split by model. 503s are in this histogram.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "C",
-          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
-          "legendFormat": "p95 {{model}}",
-          "instant": false,
-          "range": true
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p50",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "histogram_quantile(0.9, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p90",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "C",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p95",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "D",
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p99",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 14,
+          "gridPos": {
+            "x": 0,
+            "y": 27,
+            "w": 12,
+            "h": 8
+          }
         },
         {
+          "type": "timeseries",
+          "title": "Request latency percentiles by route",
+          "description": "standard and complex routes, whichever model answered.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "D",
-          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(gateway_backend_call_latency_seconds_bucket{model=~\"$model\",outcome=\"ok\"}[$__rate_interval])))",
-          "legendFormat": "p99 {{model}}",
-          "instant": false,
-          "range": true
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p50 {{route}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "histogram_quantile(0.9, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p90 {{route}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "C",
+              "expr": "histogram_quantile(0.95, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p95 {{route}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "D",
+              "expr": "histogram_quantile(0.99, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "p99 {{route}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 15,
+          "gridPos": {
+            "x": 12,
+            "y": 27,
+            "w": 12,
+            "h": 8
+          }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "drawStyle": "line"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "id": 11,
-      "gridPos": {
-        "x": 12,
-        "y": 10,
-        "w": 12,
-        "h": 8
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Request latency percentiles, all requests incl. 503s",
-      "description": "Not split by model. 503s are in this histogram.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p50",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "B",
-          "expr": "histogram_quantile(0.9, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p90",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p95",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "D",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(gateway_chat_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p99",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "drawStyle": "line"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "id": 12,
       "gridPos": {
         "x": 0,
         "y": 18,
-        "w": 12,
-        "h": 8
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Request latency percentiles by route",
-      "description": "standard and complex routes, whichever model answered.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p50 {{route}}",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "B",
-          "expr": "histogram_quantile(0.9, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p90 {{route}}",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
-          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p95 {{route}}",
-          "instant": false,
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "D",
-          "expr": "histogram_quantile(0.99, sum by (le, route) (rate(gateway_chat_answer_latency_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p99 {{route}}",
-          "instant": false,
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "drawStyle": "line"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "id": 13,
-      "gridPos": {
-        "x": 12,
-        "y": 18,
-        "w": 12,
-        "h": 8
+        "w": 24,
+        "h": 1
       }
     },
     {
@@ -944,21 +1014,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 15,
+          "id": 17,
           "gridPos": {
             "x": 0,
-            "y": 27,
+            "y": 36,
             "w": 8,
             "h": 8
           }
@@ -1015,21 +1082,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 16,
+          "id": 18,
           "gridPos": {
             "x": 8,
-            "y": 27,
+            "y": 36,
             "w": 8,
             "h": 8
           }
@@ -1075,21 +1139,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 17,
+          "id": 19,
           "gridPos": {
             "x": 16,
-            "y": 27,
+            "y": 36,
             "w": 8,
             "h": 8
           }
@@ -1135,21 +1196,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 18,
+          "id": 20,
           "gridPos": {
             "x": 0,
-            "y": 35,
+            "y": 44,
             "w": 8,
             "h": 8
           }
@@ -1195,21 +1253,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 19,
+          "id": 21,
           "gridPos": {
             "x": 8,
-            "y": 35,
+            "y": 44,
             "w": 8,
             "h": 8
           }
@@ -1266,21 +1321,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 20,
+          "id": 22,
           "gridPos": {
             "x": 16,
-            "y": 35,
+            "y": 44,
             "w": 8,
             "h": 8
           }
@@ -1326,21 +1378,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 21,
+          "id": 23,
           "gridPos": {
             "x": 0,
-            "y": 43,
+            "y": 52,
             "w": 8,
             "h": 8
           }
@@ -1408,30 +1457,27 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 22,
+          "id": 24,
           "gridPos": {
             "x": 8,
-            "y": 43,
+            "y": 52,
             "w": 8,
             "h": 8
           }
         }
       ],
-      "id": 14,
+      "id": 16,
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 35,
         "w": 24,
         "h": 1
       }
@@ -1520,21 +1566,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 24,
+          "id": 26,
           "gridPos": {
             "x": 0,
-            "y": 52,
+            "y": 61,
             "w": 8,
             "h": 8
           }
@@ -1607,21 +1650,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 25,
+          "id": 27,
           "gridPos": {
             "x": 8,
-            "y": 52,
+            "y": 61,
             "w": 8,
             "h": 8
           }
@@ -1679,45 +1719,27 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 26,
+          "id": 28,
           "gridPos": {
             "x": 16,
-            "y": 52,
+            "y": 61,
             "w": 8,
             "h": 8
           }
-        },
-        {
-          "type": "text",
-          "title": "Detection target",
-          "options": {
-            "mode": "markdown",
-            "content": "**Detect a faulty model in under 30 s.** There is no live metric for this yet. The controller's own timing is in the *Time models stayed disabled* table below (from the stored interventions), and `scripts/measure_recovery.py` (PR #104) measures detection and recovery per fault. The real-Qwen hang run took 186 s to disable, which misses this target."
-          },
-          "id": 27,
-          "gridPos": {
-            "x": 0,
-            "y": 60,
-            "w": 24,
-            "h": 4
-          }
         }
       ],
-      "id": 23,
+      "id": 25,
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 60,
         "w": 24,
         "h": 1
       }
@@ -1769,21 +1791,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 29,
+          "id": 30,
           "gridPos": {
             "x": 0,
-            "y": 65,
+            "y": 70,
             "w": 8,
             "h": 8
           }
@@ -1830,21 +1849,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 30,
+          "id": 31,
           "gridPos": {
             "x": 8,
-            "y": 65,
+            "y": 70,
             "w": 8,
             "h": 8
           }
@@ -1902,21 +1918,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 31,
+          "id": 32,
           "gridPos": {
             "x": 16,
-            "y": 65,
+            "y": 70,
             "w": 8,
             "h": 8
           }
@@ -1962,21 +1975,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 32,
+          "id": 33,
           "gridPos": {
             "x": 0,
-            "y": 73,
+            "y": 78,
             "w": 8,
             "h": 8
           }
@@ -2022,21 +2032,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 33,
+          "id": 34,
           "gridPos": {
             "x": 8,
-            "y": 73,
+            "y": 78,
             "w": 8,
             "h": 8
           }
@@ -2104,30 +2111,27 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 34,
+          "id": 35,
           "gridPos": {
             "x": 16,
-            "y": 73,
+            "y": 78,
             "w": 8,
             "h": 8
           }
         }
       ],
-      "id": 28,
+      "id": 29,
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 69,
         "w": 24,
         "h": 1
       }
@@ -2187,10 +2191,10 @@
               "showLegend": false
             }
           },
-          "id": 36,
+          "id": 37,
           "gridPos": {
             "x": 0,
-            "y": 82,
+            "y": 87,
             "w": 12,
             "h": 6
           }
@@ -2247,71 +2251,8 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "id": 37,
-          "gridPos": {
-            "x": 12,
-            "y": 82,
-            "w": 12,
-            "h": 6
-          }
-        },
-        {
-          "type": "timeseries",
-          "title": "Controller interventions",
-          "description": "Disabled, re-enabled, rolled back and operator actions. The same events are marked on every graph.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
-              },
-              "refId": "A",
-              "expr": "sum by (action, model) (increase(gateway_controller_interventions_total[$__interval]))",
-              "legendFormat": "{{action}} {{model}}",
-              "instant": false,
-              "range": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "custom": {
-                "lineWidth": 1,
-                "fillOpacity": 25,
-                "showPoints": "never",
-                "spanNulls": false,
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                },
-                "drawStyle": "bars"
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
@@ -2320,10 +2261,61 @@
           },
           "id": 38,
           "gridPos": {
-            "x": 0,
-            "y": 88,
+            "x": 12,
+            "y": 87,
             "w": 12,
-            "h": 7
+            "h": 6
+          }
+        },
+        {
+          "interval": "1m",
+          "type": "timeseries",
+          "title": "Controller interventions",
+          "description": "Disabled, re-enabled, rolled back and operator actions. The same events are marked on every graph.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "postgres"
+              },
+              "refId": "A",
+              "format": "time_series",
+              "rawQuery": true,
+              "editorMode": "code",
+              "rawSql": "SELECT $__timeGroupAlias(at, $__interval, 0), action || ' ' || backend AS metric, count(*) AS value FROM interventions WHERE $__timeFilter(at) GROUP BY 1, 2 ORDER BY 1"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 0,
+              "min": 0,
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          },
+          "id": 39,
+          "gridPos": {
+            "x": 0,
+            "y": 93,
+            "w": 12,
+            "h": 8
           }
         },
         {
@@ -2377,10 +2369,10 @@
               ]
             }
           },
-          "id": 39,
+          "id": 40,
           "gridPos": {
             "x": 12,
-            "y": 88,
+            "y": 93,
             "w": 3,
             "h": 7
           }
@@ -2428,11 +2420,237 @@
               }
             }
           ],
-          "id": 40,
+          "id": 41,
           "gridPos": {
             "x": 15,
-            "y": 88,
+            "y": 93,
             "w": 9,
+            "h": 7
+          }
+        },
+        {
+          "type": "stat",
+          "title": "Slowest time to detect a fault",
+          "description": "Seconds from a model's first failure to the controller disabling it, the worst in the time range (upper bucket bound; no data when nothing was disabled). Orange above the 30 s draft target. Semantic disables are not counted.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(1, sum by (le) (increase(gateway_fault_detection_seconds_bucket[$__range])))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 30
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          },
+          "id": 42,
+          "gridPos": {
+            "x": 0,
+            "y": 101,
+            "w": 4,
+            "h": 7
+          }
+        },
+        {
+          "type": "stat",
+          "title": "Median time to detect a fault",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (le) (increase(gateway_fault_detection_seconds_bucket[$__range])))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 30
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          },
+          "id": 43,
+          "gridPos": {
+            "x": 4,
+            "y": 101,
+            "w": 4,
+            "h": 7
+          }
+        },
+        {
+          "type": "table",
+          "title": "Time to detect a fault (per model and reason)",
+          "description": "Faults the controller disabled a model for in the time range, by reason: timeout (a hang), call_error, format_failure or failure. Bucket detail is in the gateway_fault_detection_seconds histogram.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (model, reason) (increase(gateway_fault_detection_seconds_count[$__range])) > 0",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "options": {
+            "showHeader": true
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Value": true,
+                  "__name__": true,
+                  "job": true,
+                  "instance": true
+                }
+              }
+            }
+          ],
+          "id": 44,
+          "gridPos": {
+            "x": 8,
+            "y": 101,
+            "w": 8,
+            "h": 7
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "Time to detect a fault (average, per model and reason)",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (model, reason) (increase(gateway_fault_detection_seconds_sum[$__interval])) / sum by (model, reason) (increase(gateway_fault_detection_seconds_count[$__interval]))",
+              "legendFormat": "{{model}} {{reason}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 45,
+          "gridPos": {
+            "x": 16,
+            "y": 101,
+            "w": 8,
             "h": 7
           }
         },
@@ -2454,7 +2672,7 @@
               "format": "table",
               "rawQuery": true,
               "editorMode": "code",
-              "rawSql": "WITH e AS (SELECT at, backend, action, lead(at) OVER (PARTITION BY backend ORDER BY at) AS next_at, lead(action) OVER (PARTITION BY backend ORDER BY at) AS next_action FROM interventions) SELECT at AS time, backend, action AS disabled_by, next_action AS ended_by, round(extract(epoch FROM next_at - at)::numeric, 1) AS seconds_disabled FROM e WHERE action IN ('disabled', 'operator_disabled') AND next_at IS NOT NULL AND $__timeFilter(at) ORDER BY at DESC LIMIT 100"
+              "rawSql": "WITH e AS (SELECT at, backend, action, lead(at) OVER (PARTITION BY backend ORDER BY at) AS next_at, lead(action) OVER (PARTITION BY backend ORDER BY at) AS next_action FROM interventions) SELECT at AS time, backend, round(extract(epoch FROM next_at - at)::numeric, 1) AS seconds_disabled, action AS disabled_by, next_action AS ended_by FROM e WHERE action IN ('disabled', 'operator_disabled') AND next_at IS NOT NULL AND $__timeFilter(at) ORDER BY at DESC LIMIT 100"
             }
           ],
           "fieldConfig": {
@@ -2464,10 +2682,10 @@
           "options": {
             "showHeader": true
           },
-          "id": 41,
+          "id": 46,
           "gridPos": {
             "x": 0,
-            "y": 95,
+            "y": 108,
             "w": 12,
             "h": 8
           }
@@ -2500,19 +2718,19 @@
           "options": {
             "showHeader": true
           },
-          "id": 42,
+          "id": 47,
           "gridPos": {
             "x": 12,
-            "y": 95,
+            "y": 108,
             "w": 12,
             "h": 8
           }
         }
       ],
-      "id": 35,
+      "id": 36,
       "gridPos": {
         "x": 0,
-        "y": 81,
+        "y": 86,
         "w": 24,
         "h": 1
       }
@@ -2596,21 +2814,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 44,
+          "id": 49,
           "gridPos": {
             "x": 0,
-            "y": 104,
+            "y": 117,
             "w": 8,
             "h": 8
           }
@@ -2656,21 +2871,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 45,
+          "id": 50,
           "gridPos": {
             "x": 8,
-            "y": 104,
+            "y": 117,
             "w": 8,
             "h": 8
           }
@@ -2716,21 +2928,18 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 46,
+          "id": 51,
           "gridPos": {
             "x": 16,
-            "y": 104,
+            "y": 117,
             "w": 8,
             "h": 8
           }
@@ -2782,10 +2991,10 @@
               ]
             }
           },
-          "id": 47,
+          "id": 52,
           "gridPos": {
             "x": 0,
-            "y": 112,
+            "y": 125,
             "w": 4,
             "h": 4
           }
@@ -2837,10 +3046,10 @@
               ]
             }
           },
-          "id": 48,
+          "id": 53,
           "gridPos": {
             "x": 4,
-            "y": 112,
+            "y": 125,
             "w": 4,
             "h": 4
           }
@@ -2868,6 +3077,8 @@
           ],
           "fieldConfig": {
             "defaults": {
+              "decimals": 0,
+              "min": 0,
               "custom": {
                 "drawStyle": "bars",
                 "fillOpacity": 60,
@@ -2885,10 +3096,10 @@
               "placement": "bottom"
             }
           },
-          "id": 49,
+          "id": 54,
           "gridPos": {
             "x": 8,
-            "y": 112,
+            "y": 125,
             "w": 12,
             "h": 8
           }
@@ -2929,10 +3140,10 @@
               "displayMode": "list"
             }
           },
-          "id": 50,
+          "id": 55,
           "gridPos": {
             "x": 0,
-            "y": 120,
+            "y": 133,
             "w": 12,
             "h": 8
           }
@@ -2965,34 +3176,611 @@
           "options": {
             "showHeader": true
           },
-          "id": 51,
+          "id": 56,
           "gridPos": {
             "x": 12,
-            "y": 120,
+            "y": 133,
+            "w": 12,
+            "h": 8
+          }
+        }
+      ],
+      "id": 48,
+      "gridPos": {
+        "x": 0,
+        "y": 116,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "row",
+      "title": "1st vs 2nd Jev (reply check)",
+      "collapsed": true,
+      "panels": [
+        {
+          "type": "stat",
+          "title": "2nd Jev check",
+          "description": "Off by default: APP_JEV_REPLY_CHECK_ENABLED. When on, each answered request costs one extra Jev call, made after the reply is built, so customers never wait for it.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "max(gateway_reply_check_enabled)",
+              "legendFormat": "",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "blue",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "OFF",
+                      "color": "gray"
+                    },
+                    "1": {
+                      "text": "ON",
+                      "color": "green"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          },
+          "id": 58,
+          "gridPos": {
+            "x": 0,
+            "y": 142,
+            "w": 4,
+            "h": 4
+          }
+        },
+        {
+          "type": "stat",
+          "title": "2nd Jev calls (range)",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum(increase(gateway_reply_check_latency_seconds_count[$__range]))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "blue",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          },
+          "id": 59,
+          "gridPos": {
+            "x": 4,
+            "y": 142,
+            "w": 4,
+            "h": 4
+          }
+        },
+        {
+          "type": "stat",
+          "title": "2nd Jev tokens (range)",
+          "description": "Mock Jev reports 0 tokens.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum(increase(gateway_reply_check_tokens_total[$__range]))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "blue",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          },
+          "id": 60,
+          "gridPos": {
+            "x": 8,
+            "y": 142,
+            "w": 4,
+            "h": 4
+          }
+        },
+        {
+          "type": "stat",
+          "title": "2nd Jev est. cost (range)",
+          "description": "Empty while APP_JEV_INPUT_PRICE_PER_MILLION_USD is unset. This is the extra cost of turning the check on.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum(increase(gateway_reply_check_estimated_cost_usd_total[$__range]))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyUSD",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "blue",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "decimals": 4
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "value",
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          },
+          "id": 61,
+          "gridPos": {
+            "x": 12,
+            "y": 142,
+            "w": 4,
+            "h": 4
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "1st vs 2nd Jev agreement",
+          "description": "The first Jev call sees only the customer's message. The second sees the message and the reply. Share of requests where both picked the same route or intent. Requests where either call gave no valid answer are left out (see no signal below).",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (question) (rate(gateway_reply_check_agreement_total{result=\"agree\"}[$__rate_interval])) / sum by (question) (rate(gateway_reply_check_agreement_total{result=~\"agree|disagree\"}[$__rate_interval]))",
+              "legendFormat": "{{question}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 62,
+          "gridPos": {
+            "x": 16,
+            "y": 142,
             "w": 8,
             "h": 8
           }
         },
         {
-          "type": "text",
-          "title": "1st vs 2nd Jev",
-          "options": {
-            "mode": "markdown",
-            "content": "The gateway makes **one** Jev call per request, before the model answers. It returns the route and the intent together. There is no second Jev call that scores the model's reply.\n\nWhat is compared today is the model's intent label against Jev's intent answer: see *Qwen vs Jev intent agreement* above. The standard-first vs complex-first comparison needs the order-swap run (PRs #89, #90)."
+          "type": "timeseries",
+          "title": "Reply fit rate",
+          "description": "Share of checked replies the second Jev call judged to answer the customer's message.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "id": 52,
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum(rate(gateway_reply_check_fit_total{result=\"fits\"}[$__rate_interval])) / sum(rate(gateway_reply_check_fit_total{result=~\"fits|does_not_fit\"}[$__rate_interval]))",
+              "legendFormat": "fits",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 63,
           "gridPos": {
             "x": 0,
-            "y": 128,
-            "w": 24,
-            "h": 4
+            "y": 150,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "Agreement results (route and intent)",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (question, result) (rate(gateway_reply_check_agreement_total[$__rate_interval]))",
+              "legendFormat": "{{question}} {{result}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 25,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 64,
+          "gridPos": {
+            "x": 8,
+            "y": 150,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "2nd Jev call latency percentiles",
+          "description": "Not on the customer's path: the check runs after the reply is built.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.5, sum by (le) (rate(gateway_reply_check_latency_seconds_bucket{outcome=\"ok\"}[$__rate_interval])))",
+              "legendFormat": "p50",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(gateway_reply_check_latency_seconds_bucket{outcome=\"ok\"}[$__rate_interval])))",
+              "legendFormat": "p95",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 65,
+          "gridPos": {
+            "x": 16,
+            "y": 150,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "2nd Jev calls by outcome and skips",
+          "description": "Skipped: no first Jev answer, the reply was the format fallback, the Jev circuit breaker was not closed, or too many checks were already running.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(gateway_reply_check_latency_seconds_count[$__rate_interval]))",
+              "legendFormat": "{{outcome}}",
+              "instant": false,
+              "range": true
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "sum by (reason) (rate(gateway_reply_check_skipped_total[$__rate_interval]))",
+              "legendFormat": "skipped: {{reason}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 25,
+                "showPoints": "never",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                },
+                "drawStyle": "line"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 66,
+          "gridPos": {
+            "x": 0,
+            "y": 158,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "table",
+          "title": "Where the 1st and 2nd Jev intent disagree",
+          "description": "Most common intent pairs where the second call picked something else. Empty while the check is off.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "postgres"
+              },
+              "refId": "A",
+              "format": "table",
+              "rawQuery": true,
+              "editorMode": "code",
+              "rawSql": "SELECT intent_first AS \"first (message only)\", intent_second AS \"second (message + reply)\", count(*) AS requests FROM jev_reply_checks WHERE $__timeFilter(finished_at) AND intent_agrees = false GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "options": {
+            "showHeader": true
+          },
+          "id": 67,
+          "gridPos": {
+            "x": 8,
+            "y": 158,
+            "w": 12,
+            "h": 8
           }
         }
       ],
-      "id": 43,
+      "id": 57,
       "gridPos": {
         "x": 0,
-        "y": 103,
+        "y": 141,
         "w": 24,
         "h": 1
       }
@@ -3043,105 +3831,78 @@
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
+              "displayMode": "list",
+              "placement": "bottom"
             },
             "tooltip": {
               "mode": "multi",
               "sort": "desc"
             }
           },
-          "id": 54,
+          "id": 69,
           "gridPos": {
             "x": 0,
-            "y": 133,
-            "w": 8,
+            "y": 167,
+            "w": 12,
             "h": 8
           }
         },
         {
+          "interval": "1m",
           "type": "timeseries",
           "title": "Operator actions",
           "description": "",
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
           },
           "targets": [
             {
               "datasource": {
-                "type": "prometheus",
-                "uid": "prometheus"
+                "type": "grafana-postgresql-datasource",
+                "uid": "postgres"
               },
               "refId": "A",
-              "expr": "sum by (action, model) (increase(gateway_controller_interventions_total{action=~\"operator_.*\"}[$__interval]))",
-              "legendFormat": "{{action}} {{model}}",
-              "instant": false,
-              "range": true
+              "format": "time_series",
+              "rawQuery": true,
+              "editorMode": "code",
+              "rawSql": "SELECT $__timeGroupAlias(at, $__interval, 0), action || ' ' || backend AS metric, count(*) AS value FROM interventions WHERE $__timeFilter(at) AND action LIKE 'operator%' GROUP BY 1, 2 ORDER BY 1"
             }
           ],
           "fieldConfig": {
             "defaults": {
-              "unit": "short",
+              "decimals": 0,
+              "min": 0,
               "custom": {
-                "lineWidth": 1,
-                "fillOpacity": 25,
-                "showPoints": "never",
-                "spanNulls": false,
+                "drawStyle": "bars",
+                "fillOpacity": 60,
                 "stacking": {
                   "mode": "normal",
                   "group": "A"
-                },
-                "drawStyle": "bars"
-              },
-              "min": 0
+                }
+              }
             },
             "overrides": []
           },
           "options": {
             "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
+              "displayMode": "list",
+              "placement": "bottom"
             }
           },
-          "id": 55,
+          "id": 70,
           "gridPos": {
-            "x": 8,
-            "y": 133,
-            "w": 8,
-            "h": 8
-          }
-        },
-        {
-          "type": "text",
-          "title": "What is exposed",
-          "options": {
-            "mode": "markdown",
-            "content": "Only port 8080 is published. Prometheus, Postgres and the gateway stay on the Compose network. Grafana is reached through the proxy at `/grafana`, as an anonymous **viewer**: no login, no editing. Postgres panels use a read-only database user."
-          },
-          "id": 56,
-          "gridPos": {
-            "x": 16,
-            "y": 133,
-            "w": 8,
+            "x": 12,
+            "y": 167,
+            "w": 12,
             "h": 8
           }
         }
       ],
-      "id": 53,
+      "id": 68,
       "gridPos": {
         "x": 0,
-        "y": 132,
+        "y": 166,
         "w": 24,
         "h": 1
       }
