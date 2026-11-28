@@ -107,7 +107,7 @@ The controller checks from the 5th call, when the window holds only 5 calls. So 
 | G2 | Hung model | Small model replies after 40 s | Cut off at 30 s, then the large model gets the remaining 15 s. Counts as a failed call | new |
 | G3 | Bad prompt | Every reply is a well-formed `unknown` | Passes the format check, so the failure monitor sees nothing. The semantic monitor sees it disagree with Jev. This is the diagram's "Bad prompt" todo | new |
 
-### H. Real models (once the gateway calls vLLM)
+### H. Real models
 
 These are the faults that matter in deployment, and they belong to the GPU host.
 
@@ -117,7 +117,7 @@ These are the faults that matter in deployment, and they belong to the GPU host.
 | H2 | GPU host down | Shelve the GPU instance, or stop both servers | Every request gets a 503, as in the diagram's red note. Back once the start-at-boot unit has both servers up, about 3 minutes | real |
 | H3 | Wrong API key | A wrong `APP_VLLM_API_KEY` on the gateway | Every call gets a 401 and fails, so the same as H2. Shows a config mistake looks like an outage | real |
 | H4 | One server restarts while the other runs | Restart `vllm-large` alone | It may fail its memory check, because the margin is about 0.02 GiB, and stay down. The real version of D1's half. Fix: restart both together | real |
-| H5 | Real format failures | None: run normal traffic | A first 50-message check, without #112's settings, saw some real format failures. Not measured properly yet. Measure on the full test set, then see whether the controller's 50% threshold ever trips on its own | real |
+| H5 | Real format failures | None: run normal traffic | Measured on the full test set on November 26 (README, [Results on the real models](../README.md#results-on-the-real-models)): 25 of 3,080 small replies (0.8%) and 1 of 3,080 large replies failed the check, on `pending_transfer` and `wrong_amount_of_cash_received`. That is far below the 50% a disable needs. Not measured: whether traffic on one of those two intents trips the controller on its own | real |
 
 That's 33 scenarios. 23 need only what exists today, 5 need a new fault hook, and 5 need the real models.
 
@@ -175,4 +175,4 @@ The tests in `tests/test_measure_recovery.py` check the same rules in process, w
 - **C2:** ~~should `APP_MONITOR_MIN_SAMPLES` rise to 10?~~ Measured: the 30% trips all came with a full window, so the minimum is not what causes them. If 30% faults should never disable a model, that needs a longer window or a higher threshold. Sebastian owns the monitor.
 - **D4:** see the note under the measurements. It is about which model the controller keeps; Sebastian's call.
 - **F2:** losing state on restart is known. Is it acceptable for this release, or should disables be saved to Postgres and read back at start? It's the gateway's and the monitor's call.
-- **H5:** real format failures may be common enough to matter more than any injected fault. Decide after the full real-model run.
+- **H5:** ~~real format failures may be common enough to matter more than any injected fault~~. Not on the full test set: 0.8% and 0.03% (November 26). What's left is the two intents where the small model's failures sit; a burst of either is untested.
