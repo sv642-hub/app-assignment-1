@@ -238,7 +238,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "1 - (((sum(increase(gateway_chat_unavailable_total[$__range]))) or vector(0)) / (((sum(increase(gateway_chat_requests_total[$__range]))) or vector(0)) + ((sum(increase(gateway_chat_unavailable_total[$__range]))) or vector(0))))",
+          "expr": "1 - (((sum(increase(gateway_chat_unavailable_total[$__range]))) or vector(0)) / (((sum(increase(gateway_chat_unavailable_total[$__range]))) or vector(0)) + ((sum(increase(gateway_chat_requests_total[$__range]))) or vector(0))))",
           "legendFormat": "",
           "instant": true,
           "range": false
