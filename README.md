@@ -106,8 +106,8 @@ These are mock models with simulated latency, so the numbers show how the loop b
 
 Groups A–E were measured on November 27, 2026, on a local Compose stack (A, B, D and E once each, C ten times per scenario). Every run of A, B, D and E showed what its scenario expects. The full tables and what they show are in [`docs/CHAOS_SCENARIOS.md`](docs/CHAOS_SCENARIOS.md#measured-on-november-27-2026). In short:
 - **Partial faults:** no disable at 10%, 5 of 10 runs at 30%, and every run at 50% and 70%. Every 30% trip came with a full 20-call window, so `APP_MONITOR_MIN_SAMPLES` doesn't cause them.
-- **One model down, one malformed (D3):** the controller disables the malformed model and keeps the dead one, so customers get 503s, not apologies.
-- **After an operator hold (D4):** releasing the hold disables the other model on the failures still in its window, though its fault is gone.
+- **One model down, one malformed (D3):** on November 27 the controller disabled the malformed model and kept the dead one, so 10 of 13 requests got a 503. Since #149 it swaps them when the dead model trips: the malformed model comes back and the dead one is disabled. Re-run on November 28 on main (3 runs): 2 of 13 requests got a 503, then customers got apologies from the malformed model.
+- **After an operator hold (D4):** on November 27, releasing the hold disabled the small model on the failures still in its window, though its fault was gone. Since #144 the controller clears that window when the other model is usable again. Re-run on November 28 on main (3 runs): the first call after the release was answered and nothing was disabled.
 
 ### Semantic monitor
 
