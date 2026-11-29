@@ -340,10 +340,13 @@ def test_backup_copies_off_the_instance_with_scp(env):
     assert "copied_off_instance=yes" in backup_log(env)[0]
 
 
-def test_backup_fails_loudly_when_the_copy_fails(env):
+def test_backup_keeps_the_local_file_when_the_copy_fails(env):
     result = run("backup.sh", env, BACKUP_REMOTE="me@host:b", FAKE_SCP_FAIL="1")
-    assert result.returncode != 0
-    assert "the local backup is at" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert "WARNING: the copy to me@host:b failed" in result.stdout
+    (backup,) = Path(env["BACKUP_DIR"]).glob("gateway-*.dump")
+    assert result.stdout.strip().splitlines()[-1] == str(backup)
+    assert "copied_off_instance=no" in backup_log(env)[0]
 
 
 def test_backup_rejects_an_empty_dump_and_keeps_no_file(env):

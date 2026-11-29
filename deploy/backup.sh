@@ -6,9 +6,10 @@
 #
 # Writes $BACKUP_DIR/gateway-<UTC time>[-NAME].dump (pg_dump custom format,
 # mode 600) and prints its path as the last line. With BACKUP_REMOTE set
-# (user@host:directory) it copies the file there with scp. Without it, it says
-# the copy was skipped and still succeeds, because a local backup before a
-# deploy is worth having on its own.
+# (user@host:directory) it copies the file there with scp. Without it, or when
+# the copy fails (the host may be shelved), it warns, logs copied_off_instance=no
+# and still succeeds, because the checked local backup is what a deploy needs.
+# A failed local dump or check still aborts.
 # Needs the postgres container running. Nothing in the dump is message text:
 # the gateway never stores it.
 set -euo pipefail
@@ -53,10 +54,15 @@ say "Checked: pg_restore reads $entries entries"
 if [ -n "$BACKUP_REMOTE" ]; then
     say "Copying to $BACKUP_REMOTE"
     # BACKUP_SCP_OPTS is split on purpose, so it can hold several options.
+    # A failed copy is a warning: the checked local backup is what a deploy
+    # needs, and the remote host may be shelved.
     # shellcheck disable=SC2086
-    scp -q -o BatchMode=yes $BACKUP_SCP_OPTS "$file" "$BACKUP_REMOTE/" ||
-        die "the copy to $BACKUP_REMOTE failed; the local backup is at $file"
-    copied=yes
+    if scp -q -o BatchMode=yes $BACKUP_SCP_OPTS "$file" "$BACKUP_REMOTE/"; then
+        copied=yes
+    else
+        say "WARNING: the copy to $BACKUP_REMOTE failed; the checked local backup is at $file"
+        copied=no
+    fi
 else
     say "WARNING: BACKUP_REMOTE is not set, so this backup is only on this instance"
     copied=no
