@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { changeRelease } from "../api.js";
-import { ReleasesCard } from "./HealthView.jsx";
+import { ReleasesPanel } from "./HealthView.jsx";
 
 function ReleaseForm({ release }) {
   const [pending, setPending] = useState(false);
@@ -67,7 +67,7 @@ export default function DeploymentsView({ health, error }) {
         : !health ? <p role="status">Loading deployments…</p>
         : releases.length === 0 ? <p>No release information available.</p>
         : <>
-          <ReleasesCard releases={releases} history={health.release_history} />
+          <section className="card"><h2>Releases</h2><ReleasesPanel releases={releases} history={health.release_history} /></section>
           {health.mode !== "mock" ? <p>Release controls apply to mock Qwen settings only.</p>
             : !window.isSecureContext ? <p>To change releases, open the gateway over HTTPS or localhost through an SSH tunnel.</p>
             : releases.map((release) => <ReleaseForm key={release.name} release={release} />)}

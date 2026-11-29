@@ -1,9 +1,10 @@
-"""Offline evaluation: datasets, scoring and the oracle router.
+"""Offline evaluation: datasets, scoring, the oracle router and escalation.
 
 The runner (scripts/run_eval.py) sends each message to one target and writes a
 JSONL file of results. This module holds the parts that need no network or
-model: loading datasets, scoring a results file and combining the small and
-large results into the oracle router.
+model: loading datasets, scoring a results file, combining the small and
+large results into the oracle router, and replaying the gateway's
+low-confidence escalation over them at any threshold.
 
 Results never contain message text. Each item is keyed by the dataset and the
 message's 0-based row in it, so the text can be looked up again from the
@@ -220,10 +221,14 @@ def percentile(values: Sequence[float], q: float) -> float | None:
     return ordered[index]
 
 
-def score(items: Sequence[dict[str, Any]], labels: LabelSet) -> dict[str, Any]:
+def score(
+    items: Sequence[dict[str, Any]], labels: LabelSet, *, direct: bool = False
+) -> dict[str, Any]:
     """Score result items (`gold`, `predicted`, `error`, `latency_ms`, ...).
 
-    `predicted` is None for a failed call; it counts as wrong.
+    `predicted` is None for a failed call; it counts as wrong. `direct` says the
+    results come from a model called directly (target `small` or `large` in the
+    run header), which is what the format breakdown needs.
 
     Macro F1 averages over the intents with at least one gold message, so on a
     partial set every target is averaged over the same classes. A wrong guess
@@ -275,7 +280,72 @@ def score(items: Sequence[dict[str, Any]], labels: LabelSet) -> dict[str, Any]:
         "latency_ms_p95": percentile(latencies, 0.95),
         "per_class_recall": recall,
         "per_class_support": {label: support[label] for label in recall},
+        **format_breakdown(items, direct),
     }
+
+
+def format_breakdown(items: Sequence[dict[str, Any]], direct: bool) -> dict[str, Any]:
+    """What the format check cost, for results from a model called directly.
+
+    `raw_intent` is the model's own answer before the check (None if it was not
+    one of the labels). A failed call's row has none, and counts as wrong, so a
+    run where every call failed gives 0.0, not None. The target comes from the
+    run header, not the rows, for that reason. The gateway only returns the
+    checked intent, so these are None for gateway results.
+    """
+    errors = Counter(e for item in items for e in item.get("format_errors") or [])
+    if not direct:
+        return {
+            "intent_accuracy_before_check": None,
+            "lost_to_format_check": None,
+            "format_errors_by_type": dict(errors),
+        }
+    right = [item.get("raw_intent") == item["gold"] for item in items]
+    lost = sum(
+        ok and item.get("format_ok") is False
+        for ok, item in zip(right, items, strict=True)
+    )
+    return {
+        # Classification alone: what accuracy would be if every reply passed.
+        "intent_accuracy_before_check": sum(right) / len(items) if items else None,
+        # Right intents the customer never saw: the check turned them into the
+        # fallback apology, which carries `unknown`.
+        "lost_to_format_check": lost,
+        "format_errors_by_type": dict(errors.most_common()),
+    }
+
+
+def confusions(
+    items: Sequence[dict[str, Any]], top: int, *, direct: bool = False
+) -> list[tuple[str, str | None, int]]:
+    """The most common (gold, answer, count) mistakes, most frequent first.
+
+    The answer is the model's own intent before the format check where the
+    results come from a model called directly, so a prompt change can target
+    the real confusion; else the delivered intent. None means no valid label
+    (a failed call, or a label outside the set)."""
+    key = "raw_intent" if direct else "predicted"
+    pairs = Counter(
+        (item["gold"], item.get(key)) for item in items if item.get(key) != item["gold"]
+    )
+    return [(gold, answer, n) for (gold, answer), n in pairs.most_common(top)]
+
+
+def _pairs(
+    small: Iterable[dict[str, Any]], large: Iterable[dict[str, Any]]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Each small result with the large result for the same row. Both inputs
+    must cover the same rows."""
+    by_row = {item["row"]: item for item in large}
+    pairs = []
+    for item in small:
+        other = by_row.pop(item["row"], None)
+        if other is None or other["gold"] != item["gold"]:
+            raise ValueError(f"Row {item['row']} differs between the two results")
+        pairs.append((item, other))
+    if by_row:
+        raise ValueError(f"{len(by_row)} rows are only in the large results")
+    return pairs
 
 
 def oracle(
@@ -287,15 +357,85 @@ def oracle(
     router over these two models, and its large share is the least use of the
     large model that reaches it. It makes no calls of its own. Both inputs must
     cover the same rows."""
-    by_row = {item["row"]: item for item in large}
     combined = []
-    for item in small:
-        other = by_row.pop(item["row"], None)
-        if other is None or other["gold"] != item["gold"]:
-            raise ValueError(f"Row {item['row']} differs between the two results")
+    for item, other in _pairs(small, large):
         helps = item["predicted"] != item["gold"] and other["predicted"] == item["gold"]
         pick = other if helps else item
         combined.append({**pick, "row": item["row"]})
-    if by_row:
-        raise ValueError(f"{len(by_row)} rows are only in the large results")
     return combined
+
+
+def would_escalate(item: dict[str, Any], threshold: float) -> bool:
+    """The gateway's escalation test (Gateway in service.py) on a small-model
+    result: the call answered, the reply passed the format check, and the
+    intent's token confidence is below the threshold. A reply with no score
+    never escalates, as in the gateway."""
+    confidence = item.get("confidence")
+    return (
+        item.get("error") is None
+        and item.get("format_ok") is True
+        and confidence is not None
+        and confidence < threshold
+    )
+
+
+def escalate(
+    small: Iterable[dict[str, Any]],
+    large: Iterable[dict[str, Any]],
+    threshold: float,
+) -> list[dict[str, Any]]:
+    """Replay the gateway's low-confidence escalation over a small and a large
+    run of the same rows, with no calls. Where the small reply would escalate,
+    the large reply is used if its call answered and it passed the format
+    check; otherwise the customer keeps the small reply, as in the gateway.
+
+    It assumes the large model is usable and has time left, which a live
+    request may not have (`large_unusable` and `no_time` in the gateway's
+    escalation metric). A failed small call stays a failure here: the gateway
+    would try the large model for it, but as a fallback, not an escalation, so
+    it is the same at every threshold."""
+    combined = []
+    for item, other in _pairs(small, large):
+        usable = other.get("error") is None and other.get("format_ok") is True
+        if would_escalate(item, threshold) and usable:
+            combined.append({**other, "row": item["row"], "escalated": True})
+        else:
+            combined.append({**item, "escalated": False})
+    return combined
+
+
+def escalation_sweep(
+    small: Sequence[dict[str, Any]],
+    large: Sequence[dict[str, Any]],
+    thresholds: Iterable[float],
+    labels: LabelSet,
+) -> list[dict[str, Any]]:
+    """Accuracy, macro F1 and the large model's share of the messages at each
+    threshold. `gained` counts escalated messages the small model got wrong
+    and the large one right; `lost` the reverse."""
+    rows = []
+    for threshold in thresholds:
+        combined = escalate(small, large, threshold)
+        by_row = {item["row"]: item for item in small}
+        escalated = [c for c in combined if c["escalated"]]
+        gained = sum(
+            by_row[c["row"]]["predicted"] != c["gold"] and c["predicted"] == c["gold"]
+            for c in escalated
+        )
+        lost = sum(
+            by_row[c["row"]]["predicted"] == c["gold"] and c["predicted"] != c["gold"]
+            for c in escalated
+        )
+        result = score(combined, labels)
+        rows.append(
+            {
+                "threshold": threshold,
+                "accuracy": result["accuracy"],
+                "macro_f1": result["macro_f1"],
+                "escalated": len(escalated),
+                "large_share": len(escalated) / len(combined) if combined else None,
+                "gained": gained,
+                "lost": lost,
+            }
+        )
+    return rows

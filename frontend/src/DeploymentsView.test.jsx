@@ -16,6 +16,7 @@ it("opens Deployments from the sidebar and submits a catalog version", async () 
     options?.method === "POST" ? gateway.json({ ...release, version: "v2" }) : gateway.fetch(url, options));
   const user = userEvent.setup();
   render(<App />);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
   await user.click(screen.getByRole("button", { name: "Deployments" }));
   expect(window.location.hash).toBe("#/deployments");
   expect(screen.queryByRole("option", { name: /roll back/i })).toBeNull();
