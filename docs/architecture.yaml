@@ -91,7 +91,7 @@ components:
     items:
       - built: Replies from approved cards; model text discarded
       - simulated: Schema check on mock replies
-      - built: 78 labels; facts checked against the chosen card
+      - built: "78 labels; schema and check: own card's facts"
 
   fault_hooks:
     title: Fault injection hooks

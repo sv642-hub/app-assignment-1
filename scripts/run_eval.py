@@ -383,6 +383,7 @@ async def run(args: argparse.Namespace) -> int:
                 model=config.name,
                 system_prompt=build_system_prompt(labels, cards),
                 labels=labels,
+                cards=cards,
             )
         call = backend_call(backend, labels, cards)
         header |= {"model": config.name, "mocked": args.mock}

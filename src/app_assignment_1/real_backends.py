@@ -64,5 +64,5 @@ async def open_vllm_backends(
         client = await stack.enter_async_context(
             create_vllm_http_client(settings, vllm_base_url(settings, config.name))
         )
-        backends.append(VLLMBackend(config, client, config.name, prompt, labels))
+        backends.append(VLLMBackend(config, client, config.name, prompt, labels, cards))
     return backends

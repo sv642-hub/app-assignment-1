@@ -314,6 +314,7 @@ def backend_request() -> dict:
                 model="qwen3-1.7b",
                 system_prompt=build_system_prompt(labels, cards),
                 labels=labels,
+                cards=cards,
             )
             with pytest.raises(BackendCallError):
                 await backend.generate("q")

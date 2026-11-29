@@ -1,9 +1,10 @@
 import json
+from typing import Any
 
 import httpx
 
 from app_assignment_1.confidence import ScoredReply, label_confidence
-from app_assignment_1.labels import LabelSet
+from app_assignment_1.labels import UNKNOWN, LabelSet
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 
 
@@ -44,6 +45,63 @@ def build_system_prompt(labels: LabelSet, cards: dict[str, PolicyCard]) -> str:
     )
 
 
+def build_reply_schema(
+    labels: LabelSet, cards: dict[str, PolicyCard]
+) -> dict[str, Any]:
+    """The JSON schema vLLM constrains each reply to, one branch per case.
+
+    The gateway's format check (service.py, `Gateway._shape`) rejects facts
+    that are not on the chosen intent's card. Putting the same rule in the
+    schema means the model cannot produce those replies (#125):
+
+    - each intent with a policy card gets its own branch, whose
+      `policy_facts` must be one or more of that card's facts, word for word;
+    - every other intent shares one branch with no `policy_facts`;
+    - `unknown` has no `policy_facts` and must say something, so the
+      customer is asked to describe their problem.
+    """
+    missing = sorted(set(cards) - labels.names)
+    if missing:
+        raise ValueError(f"Policy cards for unknown labels: {', '.join(missing)}")
+
+    def branch(
+        intents: list[str], reply: dict[str, Any], facts: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["intent", "reply", "policy_facts"],
+            "properties": {
+                "intent": {"type": "string", "enum": intents},
+                "reply": reply,
+                "policy_facts": facts,
+            },
+        }
+
+    text = {"type": "string", "minLength": 1}
+    no_facts = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    carded = [
+        branch(
+            [name],
+            text,
+            {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string", "enum": list(cards[name].facts)},
+            },
+        )
+        for name in sorted(cards)
+    ]
+    uncarded = sorted(labels.names - set(cards) - {UNKNOWN})
+    return {
+        "anyOf": [
+            *carded,
+            branch(uncarded, {"type": "string"}, no_facts),
+            branch([UNKNOWN], text, no_facts),
+        ]
+    }
+
+
 class VLLMBackend:
     mocked = False
 
@@ -54,13 +112,13 @@ class VLLMBackend:
         model: str,
         system_prompt: str,
         labels: LabelSet,
+        cards: dict[str, PolicyCard],
     ) -> None:
         self.config = config
         self.client = client
         self.model = model
         self.system_prompt = system_prompt
-        self.reply_schema = BackendReply.model_json_schema()
-        self.reply_schema["properties"]["intent"]["enum"] = sorted(labels.names)
+        self.reply_schema = build_reply_schema(labels, cards)
 
     async def generate(self, message: str) -> BackendReply:
         try:
@@ -99,9 +157,13 @@ class VLLMBackend:
 
         try:
             choice = response.json()["choices"][0]
+            # A reply cut off at max_tokens is incomplete JSON. Say so, since
+            # it needs a different fix from a model that writes bad JSON.
+            if choice.get("finish_reason") == "length":
+                raise BackendOutputError("Backend reply was cut off at max_tokens")
             content = choice["message"]["content"]
             reply = BackendReply.model_validate_json(content)
-        except (ValueError, KeyError, IndexError, TypeError):
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise BackendOutputError("Backend returned invalid output") from None
         # A missing or unreadable logprobs block only loses the score.
         logprobs = choice.get("logprobs") if isinstance(choice, dict) else None

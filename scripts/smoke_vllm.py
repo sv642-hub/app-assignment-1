@@ -64,6 +64,7 @@ async def main() -> None:
                 model=args.model,
                 system_prompt=build_system_prompt(labels, cards),
                 labels=labels,
+                cards=cards,
             )
             reply = await backend.generate("When will my new bank card arrive?")
     except (BackendCallError, BackendTimeoutError, BackendOutputError) as exc:
