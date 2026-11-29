@@ -161,8 +161,8 @@ jobs:
       - name: Build and push gateway and proxy
         run: |
           base="${REGISTRY_PATH,,}"
-          tags="${GITHUB_SHA}"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then tags="${tags} ${GITHUB_REF_NAME#v}"; fi
+          # Fails before any build or push if a vX.Y.Z tag disagrees with pyproject.toml.
+          tags="$(scripts/image_tags.sh "${GITHUB_REF_TYPE}" "${GITHUB_REF_NAME}" "${GITHUB_SHA}")"
           docker build -t "${base}/gateway:${GITHUB_SHA}" .
           docker build -f frontend/Dockerfile -t "${base}/proxy:${GITHUB_SHA}" .
           for tag in ${tags}; do

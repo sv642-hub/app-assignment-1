@@ -13,4 +13,4 @@ the minor number, anything else the patch number.
    git checkout main && git pull
    git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
    ```
-   You should see the tag under the repository's Tags. CI publishes `ghcr.io/sv642-hub/app-assignment-1/gateway` and `.../proxy` for every push, tagged with the commit sha. On the tag push it also adds the version tag (`X.Y.Z`, no `v`); deploy that tag.
+   You should see the tag under the repository's Tags. CI publishes `ghcr.io/sv642-hub/app-assignment-1/gateway` and `.../proxy` for every push, tagged with the commit sha. On a `vX.Y.Z` tag push it also adds the version tag (`X.Y.Z`, no `v`); deploy that tag. CI checks the tag against the version in `pyproject.toml` first (`scripts/image_tags.sh`): a mismatched tag fails the publish job and pushes nothing, and any other tag name gets the commit sha tag only.
