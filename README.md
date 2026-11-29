@@ -106,8 +106,8 @@ These are mock models with simulated latency, so the numbers show how the loop b
 
 Groups A–E were measured on November 27, 2026, on a local Compose stack (A, B, D and E once each, C ten times per scenario). Every run of A, B, D and E showed what its scenario expects. The full tables and what they show are in [`docs/CHAOS_SCENARIOS.md`](docs/CHAOS_SCENARIOS.md#measured-on-november-27-2026). In short:
 - **Partial faults:** no disable at 10%, 5 of 10 runs at 30%, and every run at 50% and 70%. Every 30% trip came with a full 20-call window, so `APP_MONITOR_MIN_SAMPLES` doesn't cause them.
-- **One model down, one malformed (D3):** the controller disables the malformed model and keeps the dead one, so customers get 503s, not apologies.
-- **After an operator hold (D4):** releasing the hold disables the other model on the failures still in its window, though its fault is gone.
+- **One model down, one malformed (D3):** on November 27 the controller disabled the malformed model and kept the dead one, so 10 of 13 requests got a 503. Since #149 it swaps them when the dead model trips: the malformed model comes back and the dead one is disabled. Re-run on November 28 on main (3 runs): 2 of 13 requests got a 503, then customers got apologies from the malformed model.
+- **After an operator hold (D4):** on November 27, releasing the hold disabled the small model on the failures still in its window, though its fault was gone. Since #144 the controller clears that window when the other model is usable again. Re-run on November 28 on main (3 runs): the first call after the release was answered and nothing was disabled.
 
 ### Semantic monitor
 
@@ -758,6 +758,18 @@ How it scores, following the integration plan:
 - Accuracy comes with a 95% Wilson interval, so small runs (`--limit`) show their uncertainty.
 - **What the format check cost.** For the small and large targets, `score` also prints the format failures by type, the intent accuracy before the check (the model's own intent, as if every reply passed), and how many right intents the check turned into the apology. The gateway target only returns the checked intent, so it shows the failures by type alone.
 - **Where it goes wrong:** `score --top N` lists the N intents with the lowest recall and the N most common mistakes, as gold intent and the model's own answer. `score --json` includes the top 20 mistakes (or `--top N`).
+
+**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, is a placeholder. The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
+
+```bash
+uv run python scripts/run_eval.py run --target small --base-url http://GPU_PRIVATE_IP:8001 \
+  --dataset-csv data/banking77_split.csv --split dev --out eval/dev-small.jsonl
+uv run python scripts/run_eval.py run --target large --base-url http://GPU_PRIVATE_IP:8002 \
+  --dataset-csv data/banking77_split.csv --split dev --out eval/dev-large.jsonl
+uv run python scripts/run_eval.py escalation eval/dev-small.jsonl eval/dev-large.jsonl
+```
+
+For each threshold it prints accuracy, macro F1, how many messages went to the large model, and how many of those the large model got right where the small one was wrong (`gained`) or the reverse (`lost`). `--thresholds 0.2,0.4` picks the thresholds and `--json` gives the same as JSON. Pick the threshold on the dev split (1,989 messages) and check it once on the test set; the command says so when it is given test-set results. The replay assumes the large model is usable and has time left, which a live request may not. A failed small call is the same at every threshold: the gateway tries the large model for it as a fallback, not an escalation. Results from before the runner saved confidence are refused; run the small target again into a new file.
 
 Results are JSONL: a `run` line with the dataset's SHA-256, the target, the model, `option_set_version` and the git commit, then one line per message keyed by its row in the dataset. They hold **no message or reply text**. A stopped run continues when you rerun the same command from the same git commit; a different commit is refused, so one file never mixes two versions of the code. A cut-off last line (after a kill or a full disk) is dropped and that message sent again.
 
