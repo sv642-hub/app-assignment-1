@@ -9,10 +9,13 @@ import httpx
 import pytest
 from pydantic import TypeAdapter
 
+from app_assignment_1.confidence import ScoredReply
 from app_assignment_1.config import Settings
 from app_assignment_1.evaluation import (
     Message,
     confusions,
+    escalate,
+    escalation_sweep,
     gold_classes,
     oracle,
     parse_banking77,
@@ -672,3 +675,146 @@ def test_score_command_prints_the_breakdown(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)[str(out)]
     assert report["score"]["lost_to_format_check"] == 1
     assert len(report["confusions"]) == 3
+
+
+# --- escalation -------------------------------------------------------------
+
+
+def scored(confidence, facts=ARRIVAL):
+    return ScoredReply(
+        intent="card_arrival",
+        reply="",
+        policy_facts=list(facts),
+        label_confidence=confidence,
+    )
+
+
+GOOD_LARGE = BackendReply(intent="card_arrival", reply="", policy_facts=ARRIVAL)
+BAD = ["made up"]  # a fact on no card: fails the format check
+
+
+@pytest.mark.parametrize(
+    ("small_reply", "large_reply", "escalates"),
+    [
+        (scored(0.2), GOOD_LARGE, True),
+        (scored(0.8), GOOD_LARGE, False),
+        # Below, not at: the gateway's test is `score < threshold`.
+        (scored(0.5), GOOD_LARGE, False),
+        (scored(None), GOOD_LARGE, False),
+        # The large reply fails the check: the customer keeps the small one.
+        (scored(0.2), BackendReply(intent="card_arrival", reply="", policy_facts=BAD),
+         False),
+        # A small reply that fails the check is never escalated.
+        (scored(0.2, BAD), GOOD_LARGE, False),
+    ],
+)  # fmt: skip
+def test_escalation_replay_picks_the_model_the_gateway_picks(
+    small_reply, large_reply, escalates
+):
+    # The same two replies through the real gateway and through the runner's
+    # call plus the offline replay.
+    settings = Settings(
+        _env_file=None, escalation_enabled=True, escalation_threshold=0.5
+    )
+    small = FixedBackend("qwen3-1.7b", "standard", small_reply)
+    large = FixedBackend("qwen3-4b", "complex", large_reply)
+    gateway = Gateway(settings, MockJevRouter(settings.intents_path), [small, large])
+    # The message takes the standard route; after an escalation the trace
+    # shows the large model and its route.
+    trace = asyncio.run(gateway.chat("card arrival")).trace
+    assert (trace.model == "qwen3-4b") is escalates
+    run_eval = load_script()
+    message = Message(row=0, text="card arrival", gold="card_arrival")
+    items = {}
+    for name, backend in (("small", small), ("large", large)):
+        call = run_eval.backend_call(backend, LABELS, CARDS)
+        items[name] = {"row": 0, "gold": "card_arrival", "error": None,
+                       **asyncio.run(call(message))}  # fmt: skip
+    assert items["small"]["confidence"] == small_reply.label_confidence
+    (picked,) = escalate([items["small"]], [items["large"]], 0.5)
+    assert picked["escalated"] is escalates
+    assert picked["model"] == trace.model
+
+
+def test_escalation_sweep_counts_what_escalating_gained_and_lost():
+    def small(row, gold, predicted, confidence):
+        return item(row, gold, predicted, format_ok=True, confidence=confidence)
+
+    def large(row, gold, predicted):
+        return item(row, gold, predicted, format_ok=True, model="qwen3-4b")
+
+    smalls = [
+        small(0, "card_arrival", "card_arrival", 0.9),  # sure and right
+        small(1, "age_limit", "atm_support", 0.3),  # unsure and wrong
+        small(2, "atm_support", "atm_support", 0.4),  # unsure but right
+        {**item(3, "top_up_failed", None), "error": "X", "final": True},
+    ]
+    larges = [
+        large(0, "card_arrival", "card_arrival"),
+        large(1, "age_limit", "age_limit"),
+        large(2, "atm_support", "age_limit"),
+        large(3, "top_up_failed", "top_up_failed"),
+    ]
+    rows = {r["threshold"]: r for r in escalation_sweep(
+        smalls, larges, [0.0, 0.35, 0.5, 1.0], LABELS)}  # fmt: skip
+    assert rows[0.0]["escalated"] == 0 and rows[0.0]["accuracy"] == 0.5
+    assert (rows[0.35]["escalated"], rows[0.35]["gained"]) == (1, 1)
+    assert rows[0.35]["accuracy"] == 0.75
+    assert (rows[0.5]["gained"], rows[0.5]["lost"]) == (1, 1)
+    # A failed small call is the same at every threshold, never escalated.
+    assert rows[1.0]["escalated"] == 3 and rows[1.0]["large_share"] == 0.75
+
+
+def test_escalation_command_on_the_mocks(tmp_path, capsys):
+    run_eval = load_script()
+    data = tmp_path / "banking77_split.csv"
+    data.write_text(
+        "text,intent,split\n"
+        "card arrival,card_arrival,dev\n"
+        "How old do I need to be?,age_limit,dev\n"
+    )
+    out = {t: tmp_path / f"dev-{t}.jsonl" for t in ("small", "large")}
+    for target in out:
+        assert run_eval.main(["run", "--target", target, "--mock", "--dataset-csv",
+                              str(data), "--split", "dev",
+                              "--out", str(out[target])]) == 0  # fmt: skip
+    _, items = run_eval.read_results(out["small"])
+    # The mock's fixed scores: 0.9 for a keyword match, 0.3 for no match.
+    assert sorted(i["confidence"] for i in items) == [0.3, 0.9]
+    capsys.readouterr()
+    args = ["escalation", str(out["small"]), str(out["large"])]
+    assert run_eval.main([*args, "--thresholds", "0,0.5,0.95"]) == 0
+    text = capsys.readouterr().out
+    assert "on banking77_split:dev, 2 messages" in text
+    assert "small replies with a score 2/2" in text
+    assert "This is the test set" not in text
+    lines = [line.split() for line in text.splitlines() if line.startswith("  0.")]
+    assert [line[0] for line in lines] == ["0.00", "0.50", "0.95"]
+    assert [line[3] for line in lines] == ["0", "1", "2"]
+    assert run_eval.main([*args, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["scored"] == 2 and len(report["thresholds"]) == 12
+
+
+def test_escalation_command_needs_scores_and_warns_on_the_test_set(tmp_path, capsys):
+    run_eval = load_script()
+    header = {"type": "run", "dataset": "banking77-test", "dataset_size": 1,
+              "dataset_sha256": "x", "option_set_version": "v", "mocked": False,
+              "sample": None, "model": "m"}  # fmt: skip
+    old = item(0, "card_arrival", "card_arrival", format_ok=True)
+    new = {**old, "confidence": 0.2}
+    paths = {}
+    for name, target, row in (("old", "small", old), ("new", "small", new),
+                              ("large", "large", old)):  # fmt: skip
+        paths[name] = tmp_path / f"{name}.jsonl"
+        lines = [{**header, "target": target}, {"type": "item", **row}]
+        paths[name].write_text("".join(json.dumps(x) + "\n" for x in lines))
+    with pytest.raises(SystemExit, match="no confidence scores"):
+        run_eval.main(["escalation", str(paths["old"]), str(paths["large"])])
+    assert run_eval.main(["escalation", str(paths["new"]), str(paths["large"])]) == 0
+    assert "This is the test set" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="small results first"):
+        run_eval.main(["escalation", str(paths["large"]), str(paths["new"])])
+    with pytest.raises(SystemExit):
+        run_eval.main(["escalation", str(paths["new"]), str(paths["large"]),
+                       "--thresholds", "0.5,2"])  # fmt: skip
