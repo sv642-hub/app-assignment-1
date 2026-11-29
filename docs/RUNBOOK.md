@@ -88,7 +88,7 @@ You should see:
 
 - `gateway`, `postgres`, `proxy`, `prometheus` and `grafana` as `running (healthy)`; `grafana-db-setup` as `exited (0)`.
 - The health response starting with JSON that contains `"status":"ok"`.
-- With mock Jev: the smoke test ending in `PASS: frontend, docs, health, chat and history through http://localhost:8080`. With real Jev the smoke test fails by design (it requires mock Jev) and each chat is a paid call; check `/v1/health` by hand instead.
+- The smoke test ending in `PASS: frontend, docs, health, chat and history through http://localhost:8080`. It reads the Jev and Qwen modes from `/v1/health` and prints `Stack: Jev real, Qwen real` (or `mock`) first, so run the same command for either stack. With mock Jev it checks the route and the intent of each message. With real Jev it checks that each reply came from Jev (not the rule router) and from the model on Jev's route; it does not check which route Jev picks. With real Qwen the intent and format check are printed, not checked. Real Jev makes three paid TypeSafe calls (one per chat); a failure that says `expected real Jev, got rule` means Jev fell back and should be looked at.
 
 **5. Install start at boot** (once per instance). See [Start at boot](../README.md#start-at-boot) for what the unit does.
 
