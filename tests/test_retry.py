@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import UTC
 from pathlib import Path
 
 import httpx
@@ -57,9 +58,24 @@ def test_parse_retry_after() -> None:
     assert parse_retry_after("3") == 3.0
     assert parse_retry_after(" 0.5 ") == 0.5
     assert parse_retry_after(None) is None
-    assert parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT") is None
+    assert parse_retry_after("not a date") is None
+    assert parse_retry_after("") is None
     assert parse_retry_after("-4") is None
     assert parse_retry_after("inf") is None
+
+
+def test_parse_retry_after_http_date_matches_seconds() -> None:
+    from datetime import datetime
+
+    clock = lambda: datetime(2026, 10, 21, 7, 26, 0, tzinfo=UTC)  # noqa: E731
+    assert parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT", clock) == 120.0
+    assert parse_retry_after("120", clock) == 120.0
+    # A date in the past means "now".
+    assert parse_retry_after("Wed, 21 Oct 2026 07:00:00 GMT", clock) == 0.0
+    assert parse_retry_after("Wed, 99 Foo 2026 99:99:99 GMT", clock) is None
+    # A two-minute date is capped like "120": the retry gives up.
+    delay = parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT", clock)
+    assert backoff_delay(1, 0.25, 2.0, retry_after=delay) is None
 
 
 def test_retry_async_repeats_only_transient_failures() -> None:
