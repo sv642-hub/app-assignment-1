@@ -239,7 +239,7 @@ components:
       - built: Test-set results on the real models (Nov 26)
       - todo: Fresh set, 300 messages; split not agreed
       - built: Banking77 dev split (seeded, 20% per intent)
-      - built: "Jev route-order script; not run yet"
+      - built: "Jev route-order run (Nov 29): small effect"
 
   reports:
     title: Reports and artifacts
