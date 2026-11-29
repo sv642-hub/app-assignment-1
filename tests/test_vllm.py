@@ -160,6 +160,44 @@ def test_reply_carries_the_intent_token_confidence() -> None:
     assert reply.label_confidence == pytest.approx(math.exp(-0.3))
 
 
+def test_reply_is_scored_when_logprobs_end_with_the_end_of_turn_token() -> None:
+    # What vLLM v0.33.0 sends for Qwen3 (checked on 2026-11-29): the last
+    # logprobs token is `<|im_end|>`, which is not in the content, and each
+    # token also has `bytes` and `top_logprobs`.
+    content = REPLY.model_dump_json()
+    start = content.index("card_arrival")
+    pieces = [content[:start], "card", "_arr", "ival", content[start + 12 :]]
+    tokens = [
+        {
+            "token": piece,
+            "logprob": lp,
+            "bytes": list(piece.encode()),
+            "top_logprobs": [],
+        }
+        for piece, lp in zip(pieces, [-5.0, -0.1, -0.2, -0.05, -7.0], strict=True)
+    ]
+    tokens.append(
+        {"token": "<|im_end|>", "logprob": -0.01, "bytes": None, "top_logprobs": []}
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"content": content},
+                        "finish_reason": "stop",
+                        "logprobs": {"content": tokens},
+                    }
+                ]
+            },
+        )
+
+    reply = generate(handler)
+    assert reply.label_confidence == pytest.approx(math.exp(-0.35))
+
+
 def test_unreadable_logprobs_only_lose_the_score() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

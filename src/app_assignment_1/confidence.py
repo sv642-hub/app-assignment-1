@@ -33,9 +33,10 @@ def label_confidence(content: str, tokens: Sequence[Any]) -> float | None:
     `tokens` is vLLM's `choices[0].logprobs.content`: one object per output
     token, with `token` and `logprob`. A token counts when any of its
     characters fall inside the intent value, so a token that also holds the
-    closing quote still counts. Returns None when the tokens do not spell
-    `content` exactly, a log probability is above 0, or the value cannot be
-    found, rather than guess.
+    closing quote still counts. Whole tokens after the end of `content`, such
+    as the end-of-turn token vLLM includes, are dropped first. Returns None
+    when the tokens do not then spell `content` exactly, a log probability is
+    above 0, or the value cannot be found, rather than guess.
     """
     try:
         texts = [str(item["token"]) for item in tokens]
@@ -52,8 +53,21 @@ def label_confidence(content: str, tokens: Sequence[Any]) -> float | None:
     # and exp() of it can overflow; better no score than a wrong one.
     if any(logprob > 0 for logprob in logprobs):
         return None
-    if "".join(texts) != content:
-        return None
+    joined = "".join(texts)
+    if joined != content:
+        # vLLM's logprobs also hold the token that ended the turn, such as
+        # Qwen's `<|im_end|>`, which is not part of the content. Drop whole
+        # tokens past the end of the content; any other mismatch, or a token
+        # that straddles the end, still gives no score.
+        if not joined.startswith(content):
+            return None
+        length = keep = 0
+        while length < len(content):
+            length += len(texts[keep])
+            keep += 1
+        if length != len(content):
+            return None
+        texts, logprobs = texts[:keep], logprobs[:keep]
     matches = _INTENT_VALUE.findall(content)
     if len(matches) != 1:
         # None, or the key twice: the gateway keeps the last one, so the first
