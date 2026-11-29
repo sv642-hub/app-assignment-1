@@ -4,13 +4,16 @@
 #   deploy/deploy.sh VERSION [--no-golden] [--no-rollback]
 #   deploy/deploy.sh previous          roll back to the version before this one
 #
-# VERSION is the image tag the release workflow pushed: a release such as
-# v1.2.0, or a commit sha. A rollback is this same script with an older version.
+# VERSION is a release git tag such as v1.2.0 (the images are tagged 1.2.0, the
+# release workflow strips the v; either spelling works) or a commit sha. A
+# rollback is this same script with an older version.
 #
 # What it does, in order. It stops at the first failure.
 #   1. Backs up the database (deploy/backup.sh --label pre-deploy), because the
-#      new version may run migrations when it starts. Skipped on a first deploy,
-#      when there is no database yet.
+#      new version may run migrations when it starts. A stopped database with
+#      data is started to be backed up. Only a fresh install (no container and
+#      no data volume) skips it; if Docker cannot say, or the backup fails, the
+#      deploy stops before anything changes.
 #   2. Pulls the gateway and proxy images and records each one's digest.
 #   3. Starts the stack with those images and waits for it to be healthy.
 #   4. Waits for GET /v1/ready (database and a model reachable).
@@ -20,7 +23,7 @@
 # If step 3, 4 or 5 fails and an earlier version is known, it deploys that
 # version again (--no-rollback turns this off). The database is not rolled back:
 # migrations are expand-and-contract, so the older version still runs on the
-# newer schema (docs/DEPLOYMENT.md). To undo data too, restore the
+# newer schema (the rule is in AGENTS.md). To undo data too, restore the
 # pre-deploy backup the log line names with deploy/restore.sh.
 set -euo pipefail
 # shellcheck source=deploy/common.sh
@@ -42,6 +45,11 @@ done
 if [ "$version" = previous ]; then
     version=$(previous_version)
     [ -n "$version" ] || die "no previous version is recorded"
+fi
+# A release is the git tag vX.Y.Z, and the release workflow pushes its images
+# as X.Y.Z (it strips the v), so accept either spelling.
+if [[ $version =~ ^v[0-9] ]]; then
+    version=${version#v}
 fi
 # Image tags: letters, digits, dot, dash and underscore, as Docker allows.
 [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || die "not a valid image tag: $version"
@@ -90,14 +98,28 @@ if [ "$version" = "$previous" ]; then
     say "Version $version is already deployed; running the checks again."
 fi
 
-# 1. Backup before anything changes.
-if postgres_running; then
-    say "Backing up the database before the deploy"
-    backup=$("$ROOT/deploy/backup.sh" --label pre-deploy | tail -n 1)
-    backup=$(basename "$backup")
-else
-    say "No database is running yet, so there is nothing to back up."
-fi
+# 1. Backup before anything changes. Only a verified fresh install skips it. If
+# Docker cannot say what is there, or an existing database cannot be backed up,
+# stop before anything changes (a new version may migrate the data on start).
+pg_state=$(postgres_state) || die "could not tell whether a database exists; stopping before anything changes"
+case $pg_state in
+    fresh)
+        say "No database or data volume exists yet, so there is nothing to back up."
+        ;;
+    running | stopped)
+        if [ "$pg_state" = stopped ]; then
+            say "The database is stopped but its data exists; starting postgres to back it up"
+            compose up -d --wait --wait-timeout "${DEPLOY_WAIT:-300}" --no-build --pull never postgres ||
+                die "could not start postgres to back it up; stopping before anything changes"
+        fi
+        say "Backing up the database before the deploy"
+        backup_path=$("$ROOT/deploy/backup.sh" --label pre-deploy | tail -n 1) ||
+            die "the pre-deploy backup failed; stopping before anything changes"
+        [ -n "$backup_path" ] || die "the pre-deploy backup printed no file; stopping before anything changes"
+        backup=$(basename "$backup_path")
+        ;;
+    *) die "unexpected database state: $pg_state" ;;
+esac
 
 # 2. Pull. A failed pull changes nothing.
 say "Pulling $IMAGE_REPO/{gateway,proxy}:$version"

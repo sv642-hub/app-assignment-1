@@ -15,7 +15,8 @@ GPU = (
     "/usr/bin/docker compose -f compose.gpu.yml --env-file env/gpu.env "
     "-p smart-gateway-gpu"
 )
-CPU = "/usr/bin/docker compose -p PROJECT_NAME"
+CPU_START = "CHECKOUT_DIR/deploy/start.sh"
+CPU = CPU_START
 UNIT_FILES = [("smart-gateway-gpu.service", GPU), ("smart-gateway-cpu.service", CPU)]
 IP = "10.1.82.72"
 
@@ -44,8 +45,8 @@ def minutes(value: str) -> float:
     return total
 
 
-@pytest.mark.parametrize(("name", "compose"), UNIT_FILES)
-def test_units_stop_then_start_the_stack_in_order(name, compose):
+@pytest.mark.parametrize(("name", "compose"), [("smart-gateway-gpu.service", GPU)])
+def test_gpu_unit_stops_then_starts_the_stack_in_order(name, compose):
     service = unit(name)["Service"]
     assert service["WorkingDirectory"] == ["CHECKOUT_DIR"]
     # `down` first, so containers Docker restarted on its own at boot are
@@ -57,6 +58,23 @@ def test_units_stop_then_start_the_stack_in_order(name, compose):
     assert "--no-build" in start.split() and "--pull never" in start
     assert "--build" not in start.split()
     assert service["ExecStop"] == [f"{compose} down"]
+
+
+def test_cpu_unit_starts_the_stack_the_way_deploy_does():
+    service = unit("smart-gateway-cpu.service")["Service"]
+    assert service["WorkingDirectory"] == ["CHECKOUT_DIR"]
+    # The unit goes through deploy/start.sh, not `docker compose` with
+    # compose.yml alone, so a reboot keeps HTTPS, the deployed release images
+    # and compose.real.yml. A bare compose.yml start would undo a deploy.
+    assert service["ExecStartPre"][-1] == f"{CPU_START} stop"
+    assert service["ExecStart"] == [f"{CPU_START} start"]
+    assert service["ExecStop"] == [f"{CPU_START} stop"]
+    assert service["User"] == ["USER_NAME"]
+    assert service["Environment"] == ["COMPOSE_PROJECT_NAME=PROJECT_NAME"]
+    text = (ROOT / "deploy/start.sh").read_text()
+    # It never builds or pulls: it starts the images from the last deploy.
+    assert "--no-build" in text and "--pull never" in text
+    assert "--build " not in text
 
 
 @pytest.mark.parametrize(("name", "compose"), UNIT_FILES)
@@ -86,7 +104,12 @@ def test_units_give_up_after_a_few_tries(name, compose):
     assert 2 <= burst <= 5
     assert interval > burst * one_try
     # `up` gives up on its own before systemd kills it.
-    wait = int(service["ExecStart"][0].split("--wait-timeout ")[1].split()[0])
+    if name == "smart-gateway-cpu.service":
+        # start.sh waits DEPLOY_WAIT seconds, 300 unless env/deploy.env says so.
+        text = (ROOT / "deploy/start.sh").read_text()
+        wait = int(text.split('"${DEPLOY_WAIT:-')[1].split("}")[0])
+    else:
+        wait = int(service["ExecStart"][0].split("--wait-timeout ")[1].split()[0])
     assert wait / 60 < minutes(service["TimeoutStartSec"][0])
 
 

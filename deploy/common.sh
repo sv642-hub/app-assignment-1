@@ -61,24 +61,70 @@ current_version() { cat "$STATE_DIR/current" 2>/dev/null || true; }
 previous_version() { cat "$STATE_DIR/previous" 2>/dev/null || true; }
 
 # docker compose with the project's files: HTTPS when SITE_ADDRESS is set, the
-# published images when a version has been deployed. IMAGE_TAG picks the
-# version; it defaults to the current one.
+# published images when a version has been deployed, then each file named in
+# COMPOSE_EXTRA_FILES (space separated, for example compose.real.yml). IMAGE_TAG
+# picks the version; it defaults to the current one.
 compose() {
-    local files=(-f compose.yml)
+    local files=(-f compose.yml) extra
     [ -n "${SITE_ADDRESS:-}" ] && files+=(-f compose.https.yml)
     IMAGE_TAG=${IMAGE_TAG:-$(current_version)}
     if [ -n "$IMAGE_TAG" ]; then
         files+=(-f compose.release.yml)
         export IMAGE_TAG
     fi
+    for extra in ${COMPOSE_EXTRA_FILES:-}; do
+        [ -f "$extra" ] || die "COMPOSE_EXTRA_FILES names $extra, which is not in $ROOT"
+        files+=(-f "$extra")
+    done
     docker compose "${files[@]}" "$@"
 }
 
-# True when the postgres container exists and is running.
+# compose.real.yml needs APP_VLLM_API_KEY. Read it from the key file the
+# runbook already uses, unless the shell has it, so a boot start, a deploy and a
+# rollback all keep real Qwen. The key is never printed or written anywhere.
+VLLM_KEY_FILE=$(expand_home "${VLLM_KEY_FILE:-~/.vllm_api_key}")
+case " ${COMPOSE_EXTRA_FILES:-} " in
+    *" compose.real.yml "*)
+        if [ -z "${APP_VLLM_API_KEY:-}" ]; then
+            [ -r "$VLLM_KEY_FILE" ] ||
+                die "compose.real.yml needs the vLLM key: export APP_VLLM_API_KEY or create $VLLM_KEY_FILE"
+            APP_VLLM_API_KEY=$(<"$VLLM_KEY_FILE")
+        fi
+        export APP_VLLM_API_KEY
+        ;;
+esac
+
+# What the database is, for a backup before a change. Prints one word:
+#   running  the postgres container is up
+#   stopped  a container or the data volume exists but postgres is not up
+#   fresh    no container and no volume: nothing to lose
+# It fails closed. If Docker cannot answer, it says so and returns non-zero, so
+# a caller never mistakes "could not look" for "nothing there".
+postgres_state() {
+    local id running volumes
+    id=$(compose ps -a -q postgres) || {
+        say "cannot ask Docker about the postgres container" >&2
+        return 1
+    }
+    if [ -n "$id" ]; then
+        running=$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null) || {
+            say "cannot inspect the postgres container $id" >&2
+            return 1
+        }
+        if [ "$running" = true ]; then echo running; else echo stopped; fi
+        return 0
+    fi
+    volumes=$(docker volume ls -q --filter "name=^${COMPOSE_PROJECT_NAME}_postgres-data\$" 2>/dev/null) || {
+        say "cannot list Docker volumes" >&2
+        return 1
+    }
+    if [ -n "$volumes" ]; then echo stopped; else echo fresh; fi
+}
+
+# True when the postgres container is running. Fails (and says so) when Docker
+# cannot tell, the same as for a stopped container.
 postgres_running() {
-    local id
-    id=$(compose ps -q postgres 2>/dev/null || true)
-    [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" = true ]
+    [ "$(postgres_state)" = running ]
 }
 
 # Wait until GET /v1/ready answers 200, for up to $1 seconds.

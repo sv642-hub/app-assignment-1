@@ -31,13 +31,26 @@ with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(" ".join(args) + " | IMAGE_TAG=" + tag + "\\n")
 line = " ".join(args)
 if args[0] == "inspect":
-    print("true")
+    if os.environ.get("FAKE_INSPECT_FAIL"):
+        sys.exit(1)
+    started = os.path.exists(os.environ["FAKE_LOG"] + ".pgup")
+    print("false" if os.environ.get("FAKE_PG_STOPPED") and not started else "true")
+elif args[:2] == ["volume", "ls"]:
+    if os.environ.get("FAKE_VOLUME_LS_FAIL"):
+        sys.exit(1)
+    if os.environ.get("FAKE_VOLUME"):
+        print("app-assignment-1_postgres-data")
 elif args[:2] == ["image", "inspect"]:
     ref = args[-1]
     print("ghcr.io/x/y@sha256:" + hashlib.sha256(ref.encode()).hexdigest()[:12])
 elif args[0] == "compose":
-    if " ps -q postgres" in line:
-        if os.environ.get("FAKE_NO_POSTGRES"):
+    marker = os.environ["FAKE_LOG"] + ".pgup"
+    if " up " in line and line.endswith(" postgres"):
+        open(marker, "w").close()
+    if " ps -a -q postgres" in line:
+        if os.environ.get("FAKE_PS_FAIL"):
+            sys.exit(1)
+        if os.environ.get("FAKE_NO_POSTGRES") and not os.path.exists(marker):
             sys.exit(0)
         print("pgid")
     elif " pull " in line + " ":
@@ -133,23 +146,23 @@ def state(env: dict[str, str], name: str) -> str:
 
 
 def test_deploy_records_digests_and_the_deploy_log(env):
-    result = run("deploy.sh", env, "v1.0.0")
+    result = run("deploy.sh", env, "1.0.0")
     assert result.returncode == 0, result.stderr
     (line,) = deploy_log(env)
-    assert "action=deploy version=v1.0.0 previous=none" in line
+    assert "action=deploy version=1.0.0 previous=none" in line
     assert "gateway=sha256:" in line and "proxy=sha256:" in line
     assert line.endswith("result=ok")
-    assert state(env, "current") == "v1.0.0"
+    assert state(env, "current") == "1.0.0"
     log = "\n".join(calls(env))
     # Pulled and started the published images, never built.
-    assert "pull gateway proxy | IMAGE_TAG=v1.0.0" in log
-    assert "--no-build --pull never | IMAGE_TAG=v1.0.0" in log
+    assert "pull gateway proxy | IMAGE_TAG=1.0.0" in log
+    assert "--no-build --pull never | IMAGE_TAG=1.0.0" in log
     assert "compose.release.yml" in log
     assert "/v1/ready" in log
 
 
 def test_deploy_backs_up_before_it_pulls(env):
-    run("deploy.sh", env, "v1.0.0")
+    run("deploy.sh", env, "1.0.0")
     log = calls(env)
     dump = next(i for i, c in enumerate(log) if "pg_dump" in c)
     pull = next(i for i, c in enumerate(log) if " pull " in c)
@@ -161,81 +174,139 @@ def test_deploy_backs_up_before_it_pulls(env):
 
 
 def test_first_deploy_has_nothing_to_back_up(env):
-    result = run("deploy.sh", env, "v1.0.0", FAKE_NO_POSTGRES="1")
+    # No container and no data volume: only then is a backup skipped.
+    result = run("deploy.sh", env, "1.0.0", FAKE_NO_POSTGRES="1")
     assert result.returncode == 0, result.stderr
+    assert any("volume ls" in c for c in calls(env))
     assert not any("pg_dump" in c for c in calls(env))
     assert "backup=none" in deploy_log(env)[0]
 
 
+def test_a_release_tag_with_a_v_deploys_the_image_without_it(env):
+    # #155 pushes X.Y.Z for the git tag vX.Y.Z.
+    result = run("deploy.sh", env, "v1.2.0")
+    assert result.returncode == 0, result.stderr
+    assert any(c.endswith("pull gateway proxy | IMAGE_TAG=1.2.0") for c in calls(env))
+    assert state(env, "current") == "1.2.0"
+    assert "version=1.2.0" in deploy_log(env)[0]
+
+
+def _nothing_changed(env, version="1.0.0"):
+    # Starting a stopped postgres to back it up is not a change to the stack.
+    assert not any(
+        " pull " in c or c.endswith(f"IMAGE_TAG={version}") for c in calls(env)
+    )
+    assert state(env, "current") == ""
+
+
+@pytest.mark.parametrize(
+    "fault", ["FAKE_PS_FAIL", "FAKE_INSPECT_FAIL", "FAKE_VOLUME_LS_FAIL"]
+)
+def test_deploy_stops_when_docker_cannot_say_whether_a_database_exists(env, fault):
+    extra = {fault: "1"}
+    if fault == "FAKE_VOLUME_LS_FAIL":
+        extra["FAKE_NO_POSTGRES"] = "1"
+    result = run("deploy.sh", env, "1.0.0", **extra)
+    assert result.returncode != 0
+    assert "nothing to back up" not in result.stdout
+    assert not any("pg_dump" in c for c in calls(env))
+    _nothing_changed(env)
+
+
+def test_deploy_backs_up_a_stopped_database_that_has_data(env):
+    result = run("deploy.sh", env, "1.0.0", FAKE_PG_STOPPED="1")
+    assert result.returncode == 0, result.stderr
+    log = calls(env)
+    start = next(i for i, c in enumerate(log) if " up " in c and "postgres" in c)
+    dump = next(i for i, c in enumerate(log) if "pg_dump" in c)
+    pull = next(i for i, c in enumerate(log) if " pull " in c)
+    assert start < dump < pull
+    (backup,) = Path(env["BACKUP_DIR"]).glob("gateway-*-pre-deploy.dump")
+    assert backup.name in deploy_log(env)[0]
+
+
+def test_deploy_backs_up_when_only_the_data_volume_is_left(env):
+    result = run("deploy.sh", env, "1.0.0", FAKE_NO_POSTGRES="1", FAKE_VOLUME="1")
+    assert result.returncode == 0, result.stderr
+    assert any("pg_dump" in c for c in calls(env))
+    assert "backup=none" not in deploy_log(env)[0]
+
+
+def test_an_existing_database_that_cannot_be_backed_up_stops_the_deploy(env):
+    result = run("deploy.sh", env, "1.0.0", FAKE_PG_STOPPED="1", FAKE_EMPTY_DUMP="1")
+    assert result.returncode != 0
+    _nothing_changed(env)
+
+
 def test_a_failed_backup_stops_the_deploy_before_anything_changes(env):
-    result = run("deploy.sh", env, "v1.0.0", FAKE_EMPTY_DUMP="1")
+    result = run("deploy.sh", env, "1.0.0", FAKE_EMPTY_DUMP="1")
     assert result.returncode != 0
     assert not any(" pull " in c or " up " in c for c in calls(env))
     assert state(env, "current") == ""
 
 
 def test_a_second_deploy_keeps_the_previous_version(env):
-    run("deploy.sh", env, "v1.0.0")
-    run("deploy.sh", env, "v1.1.0")
-    assert state(env, "current") == "v1.1.0"
-    assert state(env, "previous") == "v1.0.0"
-    assert "previous=v1.0.0" in deploy_log(env)[-1]
+    run("deploy.sh", env, "1.0.0")
+    run("deploy.sh", env, "1.1.0")
+    assert state(env, "current") == "1.1.0"
+    assert state(env, "previous") == "1.0.0"
+    assert "previous=1.0.0" in deploy_log(env)[-1]
 
 
 def test_rolling_back_is_the_same_script_with_an_older_version(env):
-    run("deploy.sh", env, "v1.0.0")
-    run("deploy.sh", env, "v1.1.0")
+    run("deploy.sh", env, "1.0.0")
+    run("deploy.sh", env, "1.1.0")
     result = run("deploy.sh", env, "previous")
     assert result.returncode == 0, result.stderr
-    assert state(env, "current") == "v1.0.0"
-    assert "version=v1.0.0 previous=v1.1.0" in deploy_log(env)[-1]
+    assert state(env, "current") == "1.0.0"
+    assert "version=1.0.0 previous=1.1.0" in deploy_log(env)[-1]
 
 
 def test_a_failed_start_rolls_back_to_the_previous_version(env):
-    run("deploy.sh", env, "v1.0.0")
-    result = run("deploy.sh", env, "v2.0.0", FAKE_UP_FAIL="v2.0.0")
+    run("deploy.sh", env, "1.0.0")
+    result = run("deploy.sh", env, "2.0.0", FAKE_UP_FAIL="2.0.0")
     assert result.returncode != 0
-    assert "v1.0.0 is running again" in result.stderr
+    assert "1.0.0 is running again" in result.stderr
     lines = deploy_log(env)
-    assert "version=v2.0.0" in lines[-2] and "result=failed reason=start" in lines[-2]
-    assert "action=rollback version=v1.0.0 from=v2.0.0" in lines[-1]
+    assert "version=2.0.0" in lines[-2] and "result=failed reason=start" in lines[-2]
+    assert "action=rollback version=1.0.0 from=2.0.0" in lines[-1]
     assert lines[-1].endswith("result=ok")
     # The failed version was never recorded as current.
-    assert state(env, "current") == "v1.0.0"
+    assert state(env, "current") == "1.0.0"
 
 
 def test_a_failed_golden_set_rolls_back_too(env):
-    run("deploy.sh", env, "v1.0.0")
-    result = run("deploy.sh", env, "v2.0.0", DEPLOY_GOLDEN_CMD="false")
+    run("deploy.sh", env, "1.0.0")
+    result = run("deploy.sh", env, "2.0.0", DEPLOY_GOLDEN_CMD="false")
     assert result.returncode != 0
     assert "reason=golden" in deploy_log(env)[-2]
-    assert state(env, "current") == "v1.0.0"
+    assert state(env, "current") == "1.0.0"
 
 
 def test_not_ready_counts_as_a_failure(env):
-    result = run("deploy.sh", env, "v1.0.0", FAKE_NOT_READY="1", READY_WAIT="3")
+    result = run("deploy.sh", env, "1.0.0", FAKE_NOT_READY="1", READY_WAIT="3")
     assert result.returncode != 0
     assert "reason=start" in deploy_log(env)[0]
     assert state(env, "current") == ""
 
 
 def test_no_rollback_leaves_the_failed_version_running(env):
-    run("deploy.sh", env, "v1.0.0")
-    result = run("deploy.sh", env, "v2.0.0", "--no-rollback", FAKE_UP_FAIL="v2.0.0")
+    run("deploy.sh", env, "1.0.0")
+    result = run("deploy.sh", env, "2.0.0", "--no-rollback", FAKE_UP_FAIL="2.0.0")
     assert result.returncode != 0
     assert not any("action=rollback" in line for line in deploy_log(env))
 
 
 def test_a_failed_pull_changes_nothing(env):
-    run("deploy.sh", env, "v1.0.0")
-    result = run("deploy.sh", env, "v9", FAKE_PULL_FAIL="v9")
+    run("deploy.sh", env, "1.0.0")
+    result = run("deploy.sh", env, "9", FAKE_PULL_FAIL="9")
     assert result.returncode != 0
     assert "nothing was changed" in result.stderr
-    assert not any("IMAGE_TAG=v9" in c and " up " in c for c in calls(env))
-    assert state(env, "current") == "v1.0.0"
+    assert not any("IMAGE_TAG=9" in c and " up " in c for c in calls(env))
+    assert state(env, "current") == "1.0.0"
 
 
-@pytest.mark.parametrize("bad", ["../etc", "v1;rm", "-x", "a b", ""])
+@pytest.mark.parametrize("bad", ["../etc", "1;rm", "-x", "a b", ""])
 def test_a_bad_version_is_refused(env, bad):
     result = run("deploy.sh", env, bad)
     assert result.returncode != 0
@@ -431,3 +502,68 @@ def test_the_proxy_streams_and_the_gateway_trusts_only_the_proxy():
     assert "@compressible not path /v1/chat/stream" in caddyfile
     gateway = _load("compose.yml")["services"]["gateway"]
     assert gateway["environment"]["APP_TRUST_FORWARDED_FOR"] == "true"
+
+
+# --- extra Compose files, boot start --------------------------------------
+
+
+def test_extra_compose_files_ride_along_on_a_deploy_and_a_rollback(env, tmp_path):
+    key = tmp_path / "vllm_key"
+    key.write_text("secret-not-printed\n")
+    extra = {
+        "COMPOSE_EXTRA_FILES": "compose.real.yml",
+        "VLLM_KEY_FILE": str(key),
+    }
+    assert run("deploy.sh", env, "1.0.0", **extra).returncode == 0
+    assert run("deploy.sh", env, "1.1.0", **extra).returncode == 0
+    result = run("deploy.sh", env, "previous", **extra)
+    assert result.returncode == 0, result.stderr
+    ups = [c for c in calls(env) if " up " in c and "--no-build" in c]
+    assert len(ups) == 3
+    assert all("-f compose.real.yml" in c for c in ups)
+    assert "secret-not-printed" not in result.stdout + result.stderr
+    assert "secret-not-printed" not in "\n".join(calls(env))
+
+
+def test_compose_real_needs_the_vllm_key(env, tmp_path):
+    result = run(
+        "deploy.sh",
+        env,
+        "1.0.0",
+        COMPOSE_EXTRA_FILES="compose.real.yml",
+        VLLM_KEY_FILE=str(tmp_path / "missing"),
+    )
+    assert result.returncode != 0
+    assert "vLLM key" in result.stderr
+    assert not any(" up " in c for c in calls(env))
+
+
+def test_an_extra_file_that_does_not_exist_is_an_error(env):
+    result = run("deploy.sh", env, "1.0.0", COMPOSE_EXTRA_FILES="compose.nope.yml")
+    assert result.returncode != 0
+    assert "compose.nope.yml" in result.stderr
+
+
+def test_boot_start_uses_the_files_and_version_of_the_last_deploy(env):
+    assert run("deploy.sh", env, "1.0.0", SITE_ADDRESS="gw.example.org").returncode == 0
+    Path(env["FAKE_LOG"]).unlink()
+    result = run("start.sh", env, "start", SITE_ADDRESS="gw.example.org")
+    assert result.returncode == 0, result.stderr
+    (up,) = [c for c in calls(env) if " up " in c]
+    assert "-f compose.yml -f compose.https.yml -f compose.release.yml" in up
+    assert "--no-build --pull never" in up and "--wait" in up
+    assert up.endswith("IMAGE_TAG=1.0.0")
+
+
+def test_boot_stop_takes_the_stack_down(env):
+    assert run("start.sh", env, "stop").returncode == 0
+    assert any(" down" in c for c in calls(env))
+
+
+def test_start_script_needs_a_known_action(env):
+    assert run("start.sh", env, "restart").returncode != 0
+
+
+def test_deploy_env_example_documents_the_extra_files_and_key_file():
+    text = (ROOT / "env/deploy.env.example").read_text()
+    assert "COMPOSE_EXTRA_FILES" in text and "VLLM_KEY_FILE" in text
