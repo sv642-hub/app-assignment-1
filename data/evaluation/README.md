@@ -23,6 +23,13 @@ Columns: `message_id,text,intent,case_type,difficulty,generator_model`
 Checked on 2026-11-29 using the `normalize()` rule from `src/app_assignment_1/banking77.py` (NFKC, casefold, dashes to spaces, punctuation stripped, whitespace collapsed) plus token-Jaccard (`>= 0.58`) and `SequenceMatcher` (`>= 0.72`) similarity checks:
 
 - **Internal duplicates:** 0 exact or normalized duplicates across all 300 messages.
-- **Banking77 train/dev overlap:** 0 exact, normalized, or high-similarity matches against 9,975 unique normalized messages from `live-checks/train.csv` (10,003 rows) and `data/banking77_split.csv` (9,949 rows).
+- **Banking77 train/dev overlap:** 0 exact, normalized, or high-similarity matches against 9,975 unique normalized messages from `live-checks/train.csv` (10,003 rows) and `data/banking77_split.csv` (9,949 rows). `live-checks/train.csv` is not committed to this repository; it is the Banking77 training split (10,003 rows) used by `scripts/jev_live_check.py`. The check can be repeated with the official Banking77 `train.csv` from the PolyAI commit named below.
 - **Banking77 official test set overlap:** 0 exact, normalized, or high-similarity matches against all 3,080 messages in PolyAI Banking77 `banking_data/test.csv` (commit `57ec275d8078af65b7731c2a98be812d844a6d6b`, SHA-256 `d12d6e3bc4c3103966ae786dc435913c0c563dfa328f5a3646d0e62cfeeb474d`).
 
+## Known label ambiguities (for the human review)
+
+These labels were spot-checked and could plausibly belong to a neighbouring intent. A reviewer should decide each one before anyone cites accuracy from this set:
+
+- `fresh-014`, `fresh-015`, `fresh-016` (`atm_support`) read close to `card_acceptance`.
+- `fresh-141`, `fresh-142` (`getting_virtual_card`) overlap `get_disposable_virtual_card`.
+- `fresh-225` to `fresh-228` (`transfer_fee_charged`) overlap the declined-transfer intents.
