@@ -16,7 +16,7 @@ from app_assignment_1.schemas import (
     MonitorSample,
     ReleaseEvent,
 )
-from app_assignment_1.service import Gateway
+from app_assignment_1.service import Gateway, ReleaseNotSaved
 from app_assignment_1.store import MemoryStore
 
 STANDARD = "my card has not arrived"
@@ -781,6 +781,48 @@ def test_replies_between_a_deploys_write_and_its_apply_do_not_come_back():
     asyncio.run(again.restore_releases())
     asyncio.run(again.restore())
     assert len(again.controller.windows[SMALL]) == len(live.controller.windows[SMALL])
+
+
+class FailingCommitStore(PausedCommitStore):
+    """Holds an operator's release write, then fails it."""
+
+    async def commit_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
+        self.entered.set()
+        await self.resume.wait()
+        raise OSError("write failed")
+
+
+def test_a_failed_deploy_saves_the_replies_held_meanwhile():
+    # Chats finish while the deploy is written, then the write fails and the
+    # model keeps its version. A restart straight after the error, before any
+    # other save, must see the same windows as the running gateway.
+    settings = Settings(
+        _env_file=None, backends_path=Path("config/backends.chaos.json")
+    )
+    store = FailingCommitStore(settings.request_store_limit)
+
+    async def go() -> tuple[Gateway, Gateway]:
+        live = gateway(settings, store)
+        await live.restore_releases()
+        deploy = asyncio.create_task(live.deploy_release(SMALL, "v2-faster", "test"))
+        await store.entered.wait()
+        for _ in range(3):
+            await live.chat(STANDARD)
+        store.resume.set()
+        with pytest.raises(ReleaseNotSaved):
+            await deploy
+        # No save_interventions or health call here: restart at once.
+        restarted = gateway(settings, store)
+        await restarted.restore_releases()
+        await restarted.restore()
+        return live, restarted
+
+    live, restarted = asyncio.run(go())
+    assert len(live.controller.windows[SMALL]) == 3
+    assert list(restarted.controller.windows[SMALL]) == list(
+        live.controller.windows[SMALL]
+    )
+    assert live.sample_hold == set()
 
 
 def test_rerouted_samples_during_a_deploy_hold_are_kept_after_restart():

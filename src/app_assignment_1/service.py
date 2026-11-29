@@ -494,10 +494,17 @@ class Gateway:
         a newer revision, and saved again. Each controller change ends a watch,
         so this repeats at most a few times."""
         self.sample_hold.add(name)
+        applied = False
         try:
             await self._plan_save_apply_held(name, plan)
+            applied = True
         finally:
             self.sample_hold.discard(name)
+            if not applied:
+                # The change was not made, so the replies held meanwhile are
+                # to the version still serving. Save them now, so a restart
+                # straight after the error sees what the live windows hold.
+                await self._save_samples()
 
     async def _plan_save_apply_held(
         self, name: BackendName, plan: Callable[[], ReleaseEvent]
