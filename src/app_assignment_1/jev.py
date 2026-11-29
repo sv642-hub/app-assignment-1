@@ -97,13 +97,27 @@ def build_questions(labels: LabelSet) -> dict[str, Any]:
     }
 
 
-def build_reply_questions(labels: LabelSet) -> dict[str, Any]:
-    """The second call's questions: route and intent again, and reply fit."""
-    return build_questions(labels) | {
+def build_reply_questions(
+    labels: LabelSet, reverse_options: bool = False
+) -> dict[str, Any]:
+    """The second call's questions: route and intent again, and reply fit.
+
+    `reverse_options` lists the route options (`complex`, `standard`) and the
+    fit options (`does_not_fit`, `fits`) in the opposite order, for the
+    order-bias experiment (scripts/evaluate_jev_order.py). The 78 intent
+    labels keep their order, which is part of `option_set_version`. The
+    default is the order the gateway has always sent.
+    """
+    questions = build_questions(labels)
+    fit_criteria = dict(FIT_CRITERIA)
+    if reverse_options:
+        questions["route"]["criteria"] = dict(reversed(ROUTE_CRITERIA.items()))
+        fit_criteria = dict(reversed(FIT_CRITERIA.items()))
+    return questions | {
         "fit": {
             "type": "choice",
             "instructions": FIT_INSTRUCTIONS,
-            "criteria": FIT_CRITERIA,
+            "criteria": fit_criteria,
         }
     }
 
@@ -133,12 +147,18 @@ class TypeSafeJevRouter:
 
     mocked = False
 
-    def __init__(self, client: httpx.AsyncClient, model: str, labels: LabelSet):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        model: str,
+        labels: LabelSet,
+        reverse_reply_options: bool = False,
+    ):
         self.option_set_version = labels.option_set_version
         self.client = client
         self.model = model
         self.questions = build_questions(labels)
-        self.reply_questions = build_reply_questions(labels)
+        self.reply_questions = build_reply_questions(labels, reverse_reply_options)
         self.intent_options = frozenset(item.label for item in labels.items)
 
     async def _post(
