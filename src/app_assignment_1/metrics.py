@@ -309,6 +309,24 @@ class _GatewayStateCollector(Collector):
             calls["completed"].add_metric([usage.name], usage.completed_calls)
             calls["failed"].add_metric([usage.name], usage.failed_calls)
         yield from calls.values()
+        qwen_tokens = CounterMetricFamily(
+            "gateway_qwen_tokens",
+            "Tokens reported by real Qwen backends.",
+            labels=["model", "direction"],
+        )
+        qwen_cost = CounterMetricFamily(
+            "gateway_qwen_estimated_cost_usd",
+            "Estimated Qwen cost for replies with complete usage and prices.",
+            labels=["model"],
+        )
+        for usage in gateway.usage.values():
+            if usage.input_tokens is not None:
+                qwen_tokens.add_metric([usage.name, "input"], usage.input_tokens)
+            if usage.output_tokens is not None:
+                qwen_tokens.add_metric([usage.name, "output"], usage.output_tokens)
+            if usage.estimated_cost_usd is not None:
+                qwen_cost.add_metric([usage.name], usage.estimated_cost_usd)
+        yield from (qwen_tokens, qwen_cost)
 
         # Every code for every model, so a rate query sees zeros, not gaps.
         errors = CounterMetricFamily(

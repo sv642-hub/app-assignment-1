@@ -386,7 +386,7 @@ function usageNote(health) {
   return [
     jev ? "Jev calls go to TypeSafe; their tokens and cost are on the Jev screen." : "Jev is a mock.",
     qwen
-      ? "The Qwen models run on vLLM. Their token usage is not reported yet, and their cost is GPU time, which is not measured."
+      ? "The Qwen models run on vLLM. Token counts appear when available, and configured rates give a cost estimate for priced calls."
       : "The Qwen models are mocks, so their token usage and cost are unavailable.",
   ].join(" ");
 }
@@ -558,6 +558,11 @@ function UsagePanel({ health }) {
               <th scope="col">Attempted calls</th>
               <th scope="col">Completed calls</th>
               <th scope="col">Failed calls</th>
+              {health.mode === "real" && <>
+                <th scope="col">Input tokens</th>
+                <th scope="col">Output tokens</th>
+                <th scope="col">Estimated Qwen cost</th>
+              </>}
             </tr>
           </thead>
           <tbody>
@@ -567,6 +572,11 @@ function UsagePanel({ health }) {
                 <td>{u.attempted_calls}</td>
                 <td>{u.completed_calls}</td>
                 <td>{u.failed_calls}</td>
+                {health.mode === "real" && <>
+                  <td>{u.input_tokens?.toLocaleString() ?? "—"}</td>
+                  <td>{u.output_tokens?.toLocaleString() ?? "—"}</td>
+                  <td>{u.estimated_cost_usd == null ? "—" : `${costText(u)} (${u.priced_calls} calls)`}</td>
+                </>}
               </tr>
             ))}
           </tbody>
