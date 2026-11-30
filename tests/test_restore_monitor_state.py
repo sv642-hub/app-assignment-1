@@ -4,6 +4,7 @@ cooldowns from the store."""
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -911,3 +912,70 @@ def test_restored_start_times_stay_in_step_with_the_window():
     # Restored failures carry no start, so they do not date a later disable.
     assert all(start is None for start in c.starts[SMALL])
     assert c.timeouts[SMALL] == 0
+
+
+def test_an_upgraded_store_keeps_the_samples_after_the_latest_release(
+    postgres_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Samples saved before migration 009 have no epoch. After the upgrade, a
+    restart keeps those taken after the model's last deploy and drops those
+    taken before it; a model with no release keeps all of its samples."""
+    import psycopg
+
+    from app_assignment_1.store import MIGRATIONS, PostgresStore
+
+    old = tmp_path / "old"
+    old.mkdir()
+    for path in sorted(MIGRATIONS.glob("*.sql")):
+        if not path.name.startswith("009"):
+            (old / path.name).write_text(path.read_text(encoding="utf-8"))
+    monkeypatch.setattr("app_assignment_1.store.MIGRATIONS", old)
+
+    def old_sample(model: str, minutes_ago: int, outcome: str) -> tuple:
+        return (uuid4(), NOW - timedelta(minutes=minutes_ago), model, outcome)
+
+    samples = [
+        old_sample(SMALL, 20, "format_failure"),  # before the deploy
+        old_sample(SMALL, 8, "format_failure"),  # before the deploy
+        old_sample(SMALL, 3, "ok"),  # after the deploy
+        old_sample(SMALL, 1, "ok"),  # after the deploy
+        old_sample(LARGE, 20, "format_failure"),  # large never had a release
+        old_sample(LARGE, 2, "ok"),
+    ]
+
+    async def seed() -> None:
+        store = PostgresStore(postgres_url, 10, connect_timeout=10)
+        await store.open()  # applies 001 to 008
+        await store.close()
+        with psycopg.connect(postgres_url) as conn:
+            for id, at, model, outcome in samples:
+                conn.execute(
+                    "INSERT INTO monitor_samples (id, at, model, monitor, outcome)"
+                    " VALUES (%s, %s, %s, 'failure', %s)",
+                    (id, at, model, outcome),
+                )
+            conn.execute(
+                "INSERT INTO model_releases (at, backend, action, version,"
+                " from_version, rollback_target, actor, reason, revision)"
+                " VALUES (%s, %s, 'deployed', 'v2-faster', 'base', 'base',"
+                " 'operator', 'test', 1)",
+                (NOW - timedelta(minutes=5), SMALL),
+            )
+
+    asyncio.run(seed())
+    monkeypatch.setattr("app_assignment_1.store.MIGRATIONS", MIGRATIONS)
+
+    settings = Settings(_env_file=None)
+
+    async def restart() -> Gateway:
+        store = PostgresStore(postgres_url, 10, connect_timeout=10)
+        await store.open()  # applies 009
+        g = gateway(settings, store)  # type: ignore[arg-type]
+        await g.restore_releases()
+        await g.restore()
+        await store.close()
+        return g
+
+    g = asyncio.run(restart())
+    assert list(g.controller.windows[SMALL]) == ["ok", "ok"]
+    assert list(g.controller.windows[LARGE]) == ["format_failure", "ok"]
