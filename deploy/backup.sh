@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Back up the gateway database with pg_dump, check the file reads back, copy it
+# Back up the gateway database with pg_dump, check the whole file reads back, copy it
 # off the instance and prune old local copies.
 #
 #   deploy/backup.sh [--label NAME]
@@ -44,12 +44,12 @@ say "Dumping the database to $file"
 compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >"$partial"
 [ -s "$partial" ] || die "pg_dump wrote an empty file"
 
-# Reading the table of contents back proves the file is a whole archive.
-entries=$(compose exec -T postgres pg_restore --list <"$partial" | grep -c . || true)
-[ "$entries" -gt 0 ] || die "the dump does not read back with pg_restore"
+# Read the whole archive back. Listing the table of contents is not enough: it
+# sits at the front of the file, so a truncated dump still lists every entry.
+archive_whole "$partial" || die "the dump does not read back with pg_restore (truncated or damaged); nothing kept"
 mv "$partial" "$file"
 chmod 600 "$file"
-say "Checked: pg_restore reads $entries entries"
+say "Checked: pg_restore reads the whole archive"
 
 if [ -n "$BACKUP_REMOTE" ]; then
     say "Copying to $BACKUP_REMOTE"
@@ -73,5 +73,5 @@ fi
 ls -1t "$BACKUP_DIR"/gateway-*.dump 2>/dev/null | tail -n +"$((BACKUP_KEEP + 1))" |
     while read -r old; do rm -f -- "$old"; done
 
-log_line "action=backup file=$(basename "$file") entries=$entries copied_off_instance=$copied result=ok"
+log_line "action=backup file=$(basename "$file") copied_off_instance=$copied result=ok"
 say "$file"

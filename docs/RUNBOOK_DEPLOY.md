@@ -53,7 +53,7 @@ It is the same script, so the same checks run. The database is not rolled back: 
 deploy/backup.sh
 ```
 
-You should see `Checked: pg_restore reads N entries`, then the file path. The file is mode 600 in `~/backups`, copied to `BACKUP_REMOTE` with scp (a warning says so when that is unset or the copy fails), and the newest 14 are kept. A deploy takes one itself.
+You should see `Checked: pg_restore reads the whole archive`, then the file path. The file is mode 600 in `~/backups`, copied to `BACKUP_REMOTE` with scp (a warning says so when that is unset or the copy fails), and the newest 14 are kept. A deploy takes one itself.
 
 ### Copy the latest backup to your Mac (before the demo)
 

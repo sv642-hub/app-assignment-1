@@ -67,9 +67,11 @@ elif args[0] == "compose":
             sys.exit(1)
     elif "pg_dump" in line:
         sys.stdout.write("" if os.environ.get("FAKE_EMPTY_DUMP") else "PGDMP-bytes")
-    elif "pg_restore --list" in line:
+    elif "pg_restore -f /dev/null" in line:
         sys.stdin.read()
-        print("; entry 1\\n; entry 2")
+        if os.environ.get("FAKE_TRUNCATED"):
+            print("pg_restore: error: end of file", file=sys.stderr)
+            sys.exit(1)
     elif "pg_restore" in line:
         sys.stdin.read()
         if os.environ.get("FAKE_RESTORE_FAIL"):
@@ -84,7 +86,7 @@ echo "curl $*" >>"$FAKE_LOG"
 [ -z "${FAKE_NOT_READY:-}" ] || exit 1
 # Not ready until the second restore (the safety backup going back in).
 if [ -n "${FAKE_NOT_READY_AFTER_RESTORE:-}" ]; then
-    [ "$(grep -c 'pg_restore -U .*-f - ;' "$FAKE_LOG")" -ge 2 ] || exit 1
+    [ "$(grep -c -e '--single-transaction' "$FAKE_LOG")" -ge 2 ] || exit 1
 fi
 """
 
@@ -413,7 +415,8 @@ def test_restore_refuses_without_yes(env, dump):
     result = run("restore.sh", env, str(dump))
     assert result.returncode != 0
     assert "--yes" in result.stderr
-    assert not any("pg_restore" in c for c in calls(env))
+    assert not any("--single-transaction" in c for c in calls(env))
+    assert not any(" stop " in c + " " for c in calls(env))
 
 
 def test_restore_verify_uses_a_scratch_database_and_drops_it(env, dump):
@@ -422,7 +425,7 @@ def test_restore_verify_uses_a_scratch_database_and_drops_it(env, dump):
     log = "\n".join(calls(env))
     assert "createdb" in log and "restore_check_" in log and "dropdb" in log
     # The live database is never the target of a verify.
-    assert "-f - ;" not in log
+    assert "--single-transaction" not in log
     assert "schema_migrations" in result.stdout
     assert "action=restore-verify" in deploy_log(env)[0]
 
@@ -433,13 +436,8 @@ def test_live_restore_stops_the_gateway_before_the_safety_backup(env, dump):
     log = calls(env)
     dumped = next(i for i, c in enumerate(log) if "pg_dump" in c)
     stopped = next(i for i, c in enumerate(log) if " stop " in c + " ")
-    restored = next(
-        i
-        for i, c in enumerate(log)
-        if "pg_restore" in c and "--list" not in c and "-f - ;" in c
-    )
+    restored = next(i for i, c in enumerate(log) if "--single-transaction" in c)
     assert stopped < dumped < restored
-    assert "--single-transaction" in "\n".join(log[restored:])
     assert list(Path(env["BACKUP_DIR"]).glob("*-pre-restore.dump"))
     assert deploy_log(env)[-1].endswith("result=ok")
 
@@ -449,7 +447,7 @@ def test_a_failed_safety_backup_restores_nothing_and_restarts_the_gateway(env, d
     assert result.returncode != 0
     assert "nothing was restored" in result.stderr
     log = calls(env)
-    assert not any("-f - ;" in c for c in log)
+    assert not any("--single-transaction" in c for c in log)
     stopped = next(i for i, c in enumerate(log) if " stop " in c + " ")
     started = next(i for i, c in enumerate(log) if " start " in c + " ")
     assert stopped < started
@@ -470,11 +468,7 @@ def test_a_gateway_that_never_gets_ready_puts_the_safety_backup_back(env, dump):
     )
     assert result.returncode != 0
     assert "safety backup was put back" in result.stderr
-    restores = [
-        c
-        for c in calls(env)
-        if "pg_restore" in c and "--list" not in c and "-f - ;" in c
-    ]
+    restores = [c for c in calls(env) if "--single-transaction" in c]
     assert len(restores) == 2
     assert "fallback=ok" in deploy_log(env)[-1]
     assert "reason=not-ready" in deploy_log(env)[-1]
@@ -608,6 +602,86 @@ def test_restoring_an_older_backup_removes_tables_a_newer_release_added(
         check=True,
     ).stdout
     assert "monitor_samples" in listing
+
+
+def test_backup_rejects_a_truncated_dump_and_keeps_no_file(env):
+    result = run("backup.sh", env, FAKE_TRUNCATED="1")
+    assert result.returncode != 0
+    assert "truncated or damaged" in result.stderr
+    assert not list(Path(env["BACKUP_DIR"]).glob("gateway-*"))
+
+
+def test_restore_refuses_a_truncated_file_before_stopping_anything(env, dump):
+    for args in (("--verify", str(dump)), (str(dump), "--yes")):
+        result = run("restore.sh", env, *args, FAKE_TRUNCATED="1")
+        assert result.returncode != 0
+        assert "truncated or damaged" in result.stderr
+    log = calls(env)
+    assert not any(" stop " in c + " " or "--single-transaction" in c for c in log)
+    assert not any("createdb" in c for c in log)
+
+
+def _real_dump(local_pg, path: Path) -> None:
+    _sql(
+        local_pg,
+        "CREATE TABLE schema_migrations (version int); "
+        "INSERT INTO schema_migrations VALUES (7); "
+        "CREATE TABLE requests AS SELECT g AS id, "
+        "md5(random()::text) || md5(random()::text) AS pad "
+        "FROM generate_series(1, 3000) g",
+    )
+    with path.open("wb") as fh:
+        subprocess.run(
+            ["pg_dump", "-Fc", "-U", local_pg["POSTGRES_USER"], "-d", "gw"],
+            env={**os.environ, **local_pg},
+            stdout=fh,
+            check=True,
+        )
+
+
+@pytest.mark.parametrize("fraction", [0.3, 0.6, 0.9])
+def test_a_truncated_real_dump_is_refused_and_no_data_is_lost(
+    env, local_pg, tmp_path, fraction
+):
+    good = tmp_path / "good.dump"
+    _real_dump(local_pg, good)
+    cut = tmp_path / "cut.dump"
+    data = good.read_bytes()
+    cut.write_bytes(data[: int(len(data) * fraction)])
+    real = {**env, **local_pg, "FAKE_REAL_PG": "1"}
+    result = run("restore.sh", real, str(cut), "--yes")
+    assert result.returncode != 0
+    assert "truncated or damaged" in result.stderr
+    assert _sql(local_pg, "SELECT count(*) FROM requests") == "3000"
+
+
+def test_a_failing_pg_restore_cannot_empty_the_database(env, local_pg, tmp_path):
+    """Past the up-front check (a stub that always passes it), pg_restore fails
+    inside the piped shell. The old `pg_restore | psql` committed the drop."""
+    good = tmp_path / "good.dump"
+    _real_dump(local_pg, good)
+    cut = tmp_path / "cut.dump"
+    data = good.read_bytes()
+    cut.write_bytes(data[: len(data) // 2])
+    stub = tmp_path / "stubbin"
+    stub.mkdir()
+    real_pg_restore = shutil.which("pg_restore")
+    (stub / "pg_restore").write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do [ "$a" = /dev/null ] && { cat >/dev/null; exit 0; }; done\n'
+        f'exec {real_pg_restore} "$@"\n'
+    )
+    (stub / "pg_restore").chmod(0o755)
+    real = {
+        **env,
+        **local_pg,
+        "FAKE_REAL_PG": "1",
+        "PATH": f"{stub}:{env['PATH']}",
+    }
+    result = run("restore.sh", real, str(cut), "--yes")
+    assert result.returncode != 0
+    assert "the database is as it was" in result.stderr
+    assert _sql(local_pg, "SELECT count(*) FROM requests") == "3000"
 
 
 def test_restore_needs_an_existing_file(env, tmp_path):

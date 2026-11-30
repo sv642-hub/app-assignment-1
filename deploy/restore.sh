@@ -33,6 +33,10 @@ done
 [ -f "$file" ] || die "no such file: $file"
 postgres_running || die "the postgres container is not running"
 
+# Refuse a truncated or damaged file now, before anything is stopped or dropped.
+say "Checking that $file is a whole archive"
+archive_whole "$file" || die "$file is truncated or damaged (pg_restore cannot read all of it); nothing was changed"
+
 # Row counts of every table in a database (default: the live one), one
 # "table<TAB>count" line each.
 row_counts() {
@@ -95,10 +99,18 @@ DROP_ALL_SQL='DO $do$ DECLARE r record; BEGIN
       CASE r.relkind WHEN $$v$$ THEN $$VIEW$$ WHEN $$m$$ THEN $$MATERIALIZED VIEW$$
                      WHEN $$S$$ THEN $$SEQUENCE$$ ELSE $$TABLE$$ END, r.relname);
   END LOOP; END $do$;'
+# pg_restore writes the dump's SQL to a temp file first and its exit status is
+# checked; only then does psql run the drop and the SQL in one transaction.
+# Streaming them (pg_restore | psql) lost data: a sh pipeline returns only
+# psql's status, and psql commits at the end of its input, so a pg_restore that
+# failed part-way (a truncated file) was ignored after every table was dropped.
 replace_database() {
     compose exec -T postgres sh -c \
-        '{ printf "%s\n" "$1"; pg_restore -U "$POSTGRES_USER" --no-owner -f - ; } |
-         psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -q -v ON_ERROR_STOP=1 --single-transaction -o /dev/null' \
+        'set -e
+         d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT
+         printf "%s\n" "$1" >"$d/drop.sql"
+         pg_restore -U "$POSTGRES_USER" --no-owner -f "$d/restore.sql"
+         psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -q -v ON_ERROR_STOP=1 --single-transaction -o /dev/null -f "$d/drop.sql" -f "$d/restore.sql"' \
         _ "$DROP_ALL_SQL" <"$1"
 }
 

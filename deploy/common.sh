@@ -136,3 +136,12 @@ wait_ready() {
         sleep 3
     done
 }
+
+# Prove a dump is a whole archive by reading all of it. `pg_restore --list` only
+# reads the table of contents, which is at the front, so a file cut off mid-way
+# still lists every entry; `pg_restore -f /dev/null` reads every data block and
+# exits non-zero on a truncated or damaged file. Reads the file on stdin, so it
+# works whether the file is on the host or the container.
+archive_whole() {
+    compose exec -T postgres pg_restore -f /dev/null <"$1" >/dev/null
+}
