@@ -460,6 +460,7 @@ async def generate_replies(
             handle.write("\n")
 
         async def one(example: Example) -> None:
+            """Call Jev for one example and save the record."""
             nonlocal saved_count, failed
             async with semaphore:
                 try:
@@ -611,6 +612,7 @@ def summarize(records: Sequence[Record]) -> dict[str, Any]:
 
 
 def summarize_route(records: Sequence[Record]) -> dict[str, Any]:
+    """Measures and intervals for one answer in a run's records."""
     meta = records[0].get("meta", {}) if records else {}
     attempts = [r for r in records if "meta" not in r and "start" not in r]
     answered = [r for r in attempts if r["error"] is None]
@@ -835,6 +837,7 @@ def generate_command(args: argparse.Namespace) -> None:
     }
 
     async def go() -> tuple[int, int]:
+        """Run every call and return how many were saved and how many failed."""
         async with AsyncExitStack() as stack:
             if args.mock:
                 backend: Backend = MockBackend(
