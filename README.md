@@ -23,7 +23,7 @@ After `APP_JEV_BREAKER_FAILURES` failed Jev calls in a row (default 5), a circui
 
 If the backend detects no intent, it returns intent `unknown` with a reply asking the customer to describe their banking problem (`reply_source: "no_match"`). The gateway always sends this standard no-match text for `unknown`, whatever the model wrote. If a real backend returns `unknown` with an empty reply and no policy facts, the reply still passes the format check; `gateway_empty_unknown_filled_total` counts these per model. In the first test-set run with real Qwen (#109), the small model did this on 304 of 3,080 messages. Vague and off-topic messages currently get the same reply. If a backend returns one of the 67 Banking77 intents that has no policy card, it should send an empty reply and no policy facts. The gateway then replies that the demo does not cover that topic (`reply_source: "unsupported_topic"`), keeps the intent and discards anything else the backend sent. Policy facts sent anyway are dropped, not counted as a format failure, because nothing the model wrote is shown; `gateway_uncarded_facts_dropped_total` counts them per model. In the first test-set run with real Qwen (#109), these leftover facts failed 36–39% of replies, most with the right intent. The mock backends only match the 10 carded intents, so they never take this path. If the selected backend is marked unavailable, the other is used only when available (`selected_backend_unavailable`). When both are unavailable, every message returns HTTP 503. When Jev fails and the backend falls back, `fallback_reason` lists both reasons.
 
-If the selected backend's call raises an error, or returns a reply that does not match the backend reply schema, the request is tried once on the other usable backend (`selected_backend_error`). Both cases count as failed calls (`call_errors`), not format failures. When no backend can answer, the message returns HTTP 503. The log records the backend and error type, not the message or the provider's error text. Each chat request gets `APP_REQUEST_DEADLINE_SECONDS` in all, counted from before the Jev call. When the other backend is usable, the first attempt gets the time left minus `APP_ALTERNATE_RESERVE_SECONDS`, so the other backend still has time to answer. A first attempt that runs out of time counts as a failed call for its backend. If the other backend is then cut short by the deadline, the message returns HTTP 503 with detail `deadline_exceeded`; that call counts in `deadline_exceeded_calls` in `/v1/health`, not as a failed call. When only one backend is usable, it gets all the time left. If it runs out, that counts as a failed call and the message returns the usual 503, not `deadline_exceeded`.
+If the selected backend's call raises an error, or returns a reply that does not match the backend reply schema, the request is tried once on the other usable backend (`selected_backend_error`). Both cases count as failed calls (`call_errors`), not format failures. When no backend can answer, the message returns HTTP 503. The log records the backend and error type, not the message or the provider's error text. Each chat request gets `APP_REQUEST_DEADLINE_SECONDS` in all, counted from before the Jev call. When the other backend is usable, the first attempt gets the time left minus `APP_ALTERNATE_RESERVE_SECONDS`, so the other backend still has time to answer. A first attempt that runs out of time counts as a failed call for its backend. While another backend could still answer, one call also gets at most `APP_ATTEMPT_TIMEOUT_SECONDS` (default 6; real medians are 0.37 s and 0.85 s), so a hung model costs a customer 6 s, not the whole first-attempt budget; running out of that is the model's failure, not a deadline cut. If the other backend is then cut short by the deadline, the message returns HTTP 503 with detail `deadline_exceeded`; that call counts in `deadline_exceeded_calls` in `/v1/health`, not as a failed call. When only one backend is usable, it gets all the time left. If it runs out, that counts as a failed call and the message returns the usual 503, not `deadline_exceeded`.
 
 Confidence is a keyword heuristic, not a calibrated probability. Measured latency includes the simulated wait. A failed format check returns a safe apology (`reply_source: "format_fallback"`) with `format_check: "failed"` and reasons in `format_errors`. The malformed reply is not returned or stored. A passed format check does not establish semantic correctness.
 
@@ -32,7 +32,7 @@ Confidence is a keyword heuristic, not a calibrated probability. Measured latenc
 The gateway runs a small in-memory self-healing loop, the first piece of the planned monitor. [docs/MONITORING.md](docs/MONITORING.md) is the runbook: how the pieces below recover together, where to look, and what to do for each alert.
 
 - **Monitor:** for each backend, the gateway records whether each reply passed the format check and whether each call raised an error, over the last `APP_MONITOR_WINDOW` calls (default 20).
-- **Controller:** once a backend has at least `APP_MONITOR_MIN_SAMPLES` calls (default 5) and its failure rate (failed format checks plus failed calls) reaches `APP_MONITOR_FAILURE_THRESHOLD` (default 0.5), the controller disables it for `APP_CONTROLLER_COOLDOWN_SECONDS` (default 60). Traffic for that route moves to the other backend with `fallback_reason: "selected_backend_disabled"`. After the cooldown, the backend is re-enabled with an empty window.
+- **Controller:** once a backend has at least `APP_MONITOR_MIN_SAMPLES` calls (default 5) and its failure rate (failed format checks plus failed calls) reaches `APP_MONITOR_FAILURE_THRESHOLD` (default 0.5), the controller disables it for `APP_CONTROLLER_COOLDOWN_SECONDS` (default 60). A hang does not wait for that sample count: `APP_MONITOR_TIMEOUT_STREAK` timeouts in a row (default 3) disable the model at once, so a hung model is out after about 3 × 6 s. Any reply or other error breaks the streak. The seconds from a model's first failure to its disable are in the `gateway_fault_detection_seconds` histogram, by model and reason. Traffic for that route moves to the other backend with `fallback_reason: "selected_backend_disabled"`. After the cooldown, the backend is re-enabled with an empty window.
 - **Action limit:** the controller never disables the last usable backend. It logs `kept_last_backend` instead and keeps serving.
 - **Visibility:** the request that triggers an action shows it in `trace.controller_action` and in that reply's details. `GET /v1/health` lists samples, format failures, call errors, failure rate and disabled status for each backend, the last 50 interventions with their reasons, and the controller rules. It also lists `recent_requests`, up to 20 retained requests that got a reply, newest first, with `completed_at`, route, actual model, fallback reason and format check, but no request id. `usage` gives attempted, completed and failed calls for each model since startup, including fallback attempts; token and cost fields are `null` in mock mode. The **Health** screen shows the same data and refreshes every 5 seconds.
 
@@ -58,14 +58,22 @@ Send five standard messages. Each one is still answered, by `qwen3-4b` with `fal
 
 ### Measure detection and recovery
 
-[`scripts/measure_recovery.py`](scripts/measure_recovery.py) times the loop. For each fault on the small model (`outage`, `bad_format`, and `label_swap` when semantic actions are on), it:
+[`scripts/measure_recovery.py`](scripts/measure_recovery.py) times the loop. It runs the scenarios in groups A to E of [`docs/CHAOS_SCENARIOS.md`](docs/CHAOS_SCENARIOS.md). By default it runs B1–B3, the full fault on the small model (`outage`, `bad_format`, and `label_swap` when semantic actions are on). For each run, it:
 1. starts from clean monitor windows: it waits out any cooldown, then disables and enables each model through the operator routes, which clears both models' windows, so each run is an independent sample whatever ran before;
 2. sends 8 normal messages and counts any controller action, a false intervention;
-3. sets the fault with `POST /v1/faults`;
-4. sends a message every 0.5 s, or as soon as the last reply arrives if it took longer (three standard, then one complex), until the controller disables the model, then 4 more;
-5. clears the fault and keeps sending until the small model answers its own route again. The time until it serves again counts from the moment the fault was cleared.
+3. sets the scenario's faults with `POST /v1/faults`;
+4. sends a message every 0.5 s, or as soon as the last reply arrives if it took longer (three standard, then one complex; the other way round for a fault on the large model), until the controller disables the model, then 4 more;
+5. clears the faults and keeps sending until every faulted model answers its own route again. The time until it serves again counts from the moment the fault was cleared.
 
-A run fails if the model is never disabled, never serves again, or the controller acted during the normal messages. A run that stops on an error (a dropped connection, say) is reported as failed, and the other runs go on. `--out` is rewritten after each run, so a crash keeps the runs before it. The fault is cleared on Ctrl-C and on SIGTERM. The script exits 1 if any run failed or none ran.
+The other scenarios change steps 3–5:
+- **A1** sends healthy traffic for 10 minutes, and **A2** adds 60 healthy messages after the recovery. Any controller action in them is a false intervention.
+- **C1–C5** set the fault on a share of calls (10–70%) and send a fixed 60 messages, since whether the model is disabled is random. Run them with `--runs 10` or more: the report gives the share of runs with a disable.
+- **D1–D4** fault both models, or hold the large one with an operator disable (D4). The run checks the controller logged `kept_last_backend`.
+- **E1–E4** are about timing: E1 sets the fault again after the recovery, E2 clears it a sixth of the cooldown after the disable, E3 turns it on and off every 10 s for 5 minutes, and E4 sends only complex messages for the first 2 minutes of the fault.
+
+Pick scenarios with `--scenario B4` or a whole group with `--group C` (both can repeat). `outage`, `bad_format` and `label_swap` still name B1–B3. Each run also reads the interventions in `/v1/health` before and after, because a `kept_last_backend` decision and a disable during a 503 are not on any reply's trace.
+
+A run fails if it doesn't show what its scenario expects: for most, that the model is disabled and then serves again. It also fails if the controller acted during the normal messages, or disabled a model with no fault. A run that stops on an error (a dropped connection, say) is reported as failed, and the other runs go on. `--out` is rewritten after each run, so a crash keeps the runs before it. The fault is cleared on Ctrl-C and on SIGTERM. The script exits 1 if any run failed or none ran.
 
 It needs an operator token, and it changes the running models, so it refuses any host but localhost unless you pass `--allow-remote`. Never run it on the deployment testers use. Set `APP_OPERATOR_TOKEN` in `env/.env` first, then pass the same value to the script (it runs on Python 3.9 or later):
 
@@ -96,6 +104,11 @@ How to read it:
 
 These are mock models with simulated latency, so the numbers show how the loop behaves. They say nothing about real models.
 
+Groups A–E were measured on November 27, 2026, on a local Compose stack (A, B, D and E once each, C ten times per scenario). Every run of A, B, D and E showed what its scenario expects. The full tables and what they show are in [`docs/CHAOS_SCENARIOS.md`](docs/CHAOS_SCENARIOS.md#measured-on-november-27-2026). In short:
+- **Partial faults:** no disable at 10%, 5 of 10 runs at 30%, and every run at 50% and 70%. Every 30% trip came with a full 20-call window, so `APP_MONITOR_MIN_SAMPLES` doesn't cause them.
+- **One model down, one malformed (D3):** on November 27 the controller disabled the malformed model and kept the dead one, so 10 of 13 requests got a 503. Since #149 it swaps them when the dead model trips: the malformed model comes back and the dead one is disabled. Re-run on November 28 on main (3 runs): 2 of 13 requests got a 503, then customers got apologies from the malformed model.
+- **After an operator hold (D4):** on November 27, releasing the hold disabled the small model on the failures still in its window, though its fault was gone. Since #144 the controller clears that window when the other model is usable again. Re-run on November 28 on main (3 runs): the first call after the release was answered and nothing was disabled.
+
 ### Semantic monitor
 
 A model can return a well-formed reply for the wrong intent, which the format check cannot see. The semantic monitor compares each model's intent with Jev's answer to the intent question, from the same request:
@@ -111,9 +124,11 @@ A model can return a well-formed reply for the wrong intent, which the format ch
 - **Visibility:** `GET /v1/health` has `semantic` (per model: counts, `disagreement_rate`, `coverage`, `status`) and `semantic_rules`. `/metrics` has `gateway_semantic_samples_total`, `gateway_semantic_disagreement_rate`, `gateway_semantic_coverage` and `gateway_semantic_above_baseline`. The rate and coverage gauges are absent while a model has no data, so an empty window never reads as 0%.
 - **Like with like:** a reply is only compared when Jev and the model are both mocks or both real. Real Jev answers over 78 labels while the mock models know 10 intents, so a mix would disagree by design. Those replies are counted in `not_compared` in `/v1/health` and `gateway_semantic_not_compared_total`, and stay out of the windows.
 
+- **Escalation:** the small model's reply carries a token confidence for its intent: the joint probability of the intent label's tokens, from the logprobs vLLM returns (`confidence.py`). The mock models give 0.9 for a keyword match and 0.3 for no match; that measures nothing. When the score is below `APP_ESCALATION_THRESHOLD` (default 0.5; measured on the real models, 0.99 and 0.999 are the candidates, see [Results on the real models](#results-on-the-real-models)) and `APP_ESCALATION_ENABLED=true` (default off), the large model answers the same message within the time left, and its reply is used if it passes the format check. Otherwise the customer keeps the small model's reply. Both replies go to the monitors. The trace has `escalation_score` and `escalated`, and `fallback_reason` includes `low_confidence_escalation`; Postgres copies both into columns. `/metrics` has `gateway_escalation_score` (a histogram, recorded with escalation on or off) and `gateway_escalations_total` by outcome: `escalated`, `shadow` (below the threshold with escalation off), `large_unusable`, `no_time`, `large_failed` and `large_format_failed`. The linear probe would replace token confidence only if it passes its gate (`docs/PROBE.md`).
+
 - **Semantic actions:** off by default (`APP_SEMANTIC_ACTIONS_ENABLED=false`), so the monitor only reports. When they are on and a model's status is `above_baseline`, the controller disables it for `APP_CONTROLLER_COOLDOWN_SECONDS`. It does so only while the other model is serving and has answered recently without failing: its failure window has calls, and its failure rate is below `APP_MONITOR_FAILURE_THRESHOLD`. A model that fails every call stays usable until its own window fills, and an empty window after a re-enable says nothing, so neither counts. Otherwise the controller logs `kept_last_backend` once. The other model can still start failing after the disable. So a model disabled only for its intents stays a last resort: when no other model answers, the gateway calls it anyway, with `fallback_reason` ending in `semantic_last_resort`, because a reply with a possibly wrong intent beats a 503. A model disabled for failures is never a last resort. A last resort keeps being called even if some of its own calls fail, like the last enabled model: a model that answers some calls beats a certain 503. If a model's cooldown ends while another model's call is running, the gateway tries it in the same request. This holds with semantic actions off too: when the only usable model fails, a model whose failure cooldown ended during that call answers the request instead of a 503. `/v1/health` shows `disabled_for` (`failure` or `semantic`) and `answering` for each model. The intervention reason gives the disagreement rate and the baseline. Only replies on the model's own route can trigger an action; a rerouted reply never does. Low coverage and a missing baseline never cause an action. With actions on, any re-enable also starts the model's semantic window again; with actions off, the semantic report keeps its window across a cooldown.
 
-The **Health** screen shows the monitor as a table, one row per model. While a model is above the baseline, a red banner says so, and says whether the controller acted. Keep semantic actions off until the baseline comes from dev data: a wrong baseline would take a healthy model out of service. The defaults are placeholders: the baseline, margin and coverage minimum should be set from dev data before the final test. In mock mode, Jev and both models share one keyword classifier, so a healthy mock always agrees and its baseline is 0. A disagreement rate measured on mocks says nothing about real model quality. With Postgres, the windows are rebuilt after a restart, like the failure monitor's.
+The **Jev** screen (under Settings in the sidebar) shows the monitor as a table, one row per model, and Health sums it up in one line. While a model is above the baseline, a red banner on Health says so, and says whether the controller acted. Keep semantic actions off until the baseline comes from dev data: a wrong baseline would take a healthy model out of service. The defaults are placeholders: the baseline, margin and coverage minimum should be set from dev data before the final test. In mock mode, Jev and both models share one keyword classifier, so a healthy mock always agrees and its baseline is 0. A disagreement rate measured on mocks says nothing about real model quality. With Postgres, the windows are rebuilt after a restart, like the failure monitor's.
 
 To see it work, use the label-swap override. In `config/backends.labelswap.json`, the small model has `label_swap_rate: 1`: it answers every matched message with the next intent's label and policy card. The override also sets the mock baseline of 0 and turns semantic actions on:
 
@@ -158,6 +173,7 @@ Operators can act on the models without restarting the stack. Every operator rou
   - `outage` (sets `error_rate`): calls raise.
   - `bad_format` (`fault_rate`): replies fail the format check.
   - `label_swap` (`label_swap_rate`): replies carry the wrong intent.
+  - `hang` (`hang_rate`): the call never answers until the gateway cuts it off.
   - `slow` (`slow_rate` and `slow_seconds`): calls are held for `seconds` more, above 0 and up to 120, which `slow` requires. The first model gets the request deadline minus the reserve for the other model (`APP_REQUEST_DEADLINE_SECONDS` minus `APP_ALTERNATE_RESERVE_SECONDS`, 30 s by default), so a longer hold makes it a failed call and the other model answers.
   - `bad_prompt` (`bad_prompt_rate`): replies are a well-formed `unknown`, as a broken prompt would give. They pass the format check, so only the semantic monitor sees them, and nothing disables the model unless semantic actions are on.
   - `none`: clears them all.
@@ -270,13 +286,14 @@ The `prometheus` service (Prometheus 3.15.1, config in [`prometheus/prometheus.y
 | `gateway_jev_tokens_total` | `direction`, `mocked` | Input and output tokens of answered Jev calls |
 | `gateway_jev_estimated_cost_usd_total` | `mocked` | Input tokens times `APP_JEV_INPUT_PRICE_PER_MILLION_USD`; absent while the price is unset, so an unknown price never reads as $0 |
 
-Labels only take values from fixed lists. Message text, replies and request IDs are never labels; a test checks this. All values are in memory and reset when the gateway restarts. A re-enable is counted when the gateway next checks the model (a request, `/v1/health` or a scrape), not at the exact end of the cooldown. With the mock backends, latency includes the simulated delay and says nothing about real model speed. Jev tokens and estimated cost are counted since the gateway started; mock Jev reports 0 tokens. `/v1/health` has the same totals in `jev_usage`, and the Health screen shows them on the Jev card. There are no Qwen token or cost metrics yet, and Prometheus does not scrape vLLM or a separate monitor because neither runs with the gateway yet.
+Labels only take values from fixed lists. Message text, replies and request IDs are never labels; a test checks this. All values are in memory and reset when the gateway restarts. A re-enable is counted when the gateway next checks the model (a request, `/v1/health` or a scrape), not at the exact end of the cooldown. With the mock backends, latency includes the simulated delay and says nothing about real model speed. Jev tokens and estimated cost are counted since the gateway started; mock Jev reports 0 tokens. `/v1/health` has the same totals in `jev_usage`, and the Jev screen shows them on the Jev card when Jev is real (with the mock it shows the calls answered). There are no Qwen token or cost metrics yet, and Prometheus does not scrape vLLM or a separate monitor because neither runs with the gateway yet.
 
 ### Grafana dashboard
 
-The `grafana` service (Grafana 12.3.0) shows the metrics as plots. Open the **Metrics** screen in the app, or `http://localhost:8080/grafana/` directly. Caddy proxies `/grafana` to it; it publishes no port. Anyone who reaches the proxy is an anonymous **viewer**: there is no login form and no admin account to use, and the dashboard cannot be edited in the browser. Dashboards and data sources are loaded from the repo's [`grafana/`](grafana/) folder at startup.
+The `grafana` service (Grafana 12.3.0) shows the metrics as plots, in a light theme. The app's **Metrics** screen (under Settings in the sidebar) embeds a summary of eight panels: gateway up, models disabled, traffic, answered share, p95 latency, traffic by model, model health and reply quality. Open the full dashboard from that screen, or at `http://localhost:8080/grafana/` directly. Caddy proxies `/grafana` to it; it publishes no port. Anyone who reaches the proxy is an anonymous **viewer**: there is no login form and no admin account to use, and the dashboard cannot be edited in the browser. Dashboards and data sources are loaded from the repo's [`grafana/`](grafana/) folder at startup.
 
 - Data sources: Prometheus, and Postgres through a read-only role, `grafana_ro`, that the one-off `grafana-db-setup` service creates (SELECT on `requests`, `jev_assessments`, `interventions` and `model_releases`). Its password is `GRAFANA_DB_PASSWORD`; `env/compose.defaults.env` holds a public throwaway, so set your own in `env/grafana.env` (template `env/grafana.env.example`) for a deployment, before the first start.
+- Both dashboards open on the last 15 minutes. The full one opens with the overview and one latency chart (p50 and p95 per model); the other rows start collapsed.
 - Anonymous viewers can still send their own queries to the data sources through Grafana's API (open-source Grafana has no per-data-source permissions; the dashboard's own panels need that path). Nothing private is stored, so the limit is load: `grafana_ro` has a 5 s statement timeout and 5 connections, and the Explore screen is off. Prometheus has no such limit.
 - Check the limits on a running stack. This sends a raw query as an anonymous viewer, so it should return rows (that path is open by design) and a slow one should be cut off after 5 s:
 
@@ -288,12 +305,14 @@ The `grafana` service (Grafana 12.3.0) shows the metrics as plots. Open the **Me
 
   Not run yet on a live stack. If you would rather put `/grafana` behind the operator token, say so.
 - Deploying on a host that starts with `--pull never` (the boot units): run `docker compose -p app-assignment-1 pull grafana` once first, or the next boot fails for lack of the Grafana image.
-- Rows: overview; latency percentiles (p50, p90, p95, p99) per model, route and for Qwen calls alone; traffic, errors and saturation (in-flight requests); SLOs and error budget; reply quality (format checks, Qwen vs Jev intent agreement); self-healing and releases; Jev latency, tokens, cost and route choices, with the primacy-bias split by option order; security (operator auth failures).
+- Rows: overview; latency; latency detail, with percentiles (p50, p90, p95, p99) per model, route and for Qwen calls alone; traffic, errors and saturation (in-flight requests, escalation rate and large-model share); SLOs and error budget; reply quality (format checks, Qwen vs Jev intent agreement); self-healing and releases; Jev latency, tokens, cost, cost per request, skipped share and route choices, with the primacy-bias split by option order; security (operator auth failures).
 - Interventions from Postgres are drawn as annotations on every graph.
 - Prometheus keeps 30 days of data, so the SLO panels have a month to read. They use the dashboard's selected time range, not a fixed 30 days.
 - The latency targets (small under 2 s, large under 4 s at p95) are proposals chosen from the real-Qwen medians; p95 has not been measured. The availability target is 99% answered.
+- *Controller interventions* and *Operator actions* count the events saved in Postgres, one bar per minute.
 - The gateway makes one Jev call per request, before the model answers. The agreement panels compare the model's intent label with Jev's intent answer; Jev does not score the model's reply. The standard-first vs complex-first panel shows one bar until requests are sent with both option orders (the order-swap run, PRs #89 and #90).
-- Edit panels in `scripts/build_grafana_dashboard.py` and run it; the JSON is generated and a test fails if it is stale.
+- Edit panels in `scripts/build_grafana_dashboard.py` and run it; the JSON is generated and a test fails if it is stale. The builder reads its targets, models and PromQL for the catalog's metrics from the catalog (below), so change a target or formula in `config/metrics.yaml` and regenerate.
+- Targets and metric definitions are in the metrics catalog, [`config/metrics.yaml`](config/metrics.yaml), with a generated page, [docs/METRICS.md](docs/METRICS.md). A test fails if the dashboard, the alert rules or these docs disagree with it. It defines the "answer latency" p95 (answered requests, per model, the 2 s and 4 s targets) and the "request latency" p95 (503s included, the alert's 10 s) as two different metrics.
 
 ### Alerts
 
@@ -308,7 +327,7 @@ The `grafana` service (Grafana 12.3.0) shows the metrics as plots. Open the **Me
 | `ChatRequestsFailing` | warning | Any chat request got a 503 in the last 5 minutes |
 | `ChatMostlyFailing` | critical | More than 20% of chat requests get a 503 for 5 minutes |
 | `JevMostlySkipped` | warning | The rule router routes more than half of messages for 5 minutes, because Jev fails or its breaker is open |
-| `ChatLatencyHigh` | warning | p95 chat latency is above 10 s for 10 minutes |
+| `ChatLatencyHigh` | warning | The request latency p95 (503s included) is above 10 s for 10 minutes |
 
 **Hard failures and slow drift.** `ModelFailureRateRising` and `PossibleWrongIntents` are for problems the controller does not act on: a model failing some calls but below the 50% threshold, or wrong intents while semantic actions are off or the other model can't take over. For a hard failure, the controller disables the model within a few requests, and `ModelDisabledByController` fires. The re-enable then clears the window, which restarts the `for:` timer of the two slower alerts, so they may never fire during a hard failure. `PossibleWrongIntents` also needs `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE`: without a baseline, its gauge stays 0 at any disagreement rate.
 
@@ -547,6 +566,8 @@ curl -fsS http://127.0.0.1:8080/v1/health
 python3 scripts/smoke_compose.py http://127.0.0.1:8080
 ```
 
+The smoke test reads the modes from `/v1/health`. With real Jev, it sends three chats, so three paid TypeSafe calls. It checks that each reply came from Jev, not the rule router, and from the model on the route Jev chose; it does not check which route that was. With real Qwen, it prints each intent and format check instead of checking them, since a real model can be wrong.
+
 These deployment commands target `main` after this PR is merged. For updates:
 
 ```bash
@@ -572,7 +593,7 @@ Open `http://YOUR_INSTANCE_IP:8080` and send a chat message. Leave Compose runni
 
 ## GPU host (vLLM)
 
-The two Qwen models run on a separate Jetstream2 GPU instance, using [`compose.gpu.yml`](compose.gpu.yml). The gateway does not call them yet: it still uses the mock backends until the Qwen backends are wired in. This section sets up the servers, so the client and the probe have something real to test against.
+The two Qwen models run on a separate Jetstream2 GPU instance, using [`compose.gpu.yml`](compose.gpu.yml). The gateway calls them when `APP_PROVIDER_MODE=real` (see [Real Qwen in Compose](#real-qwen-in-compose)); Compose and CI use the mock backends by default. [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) says which mode each instance runs now. This section sets up the servers.
 
 | Server | Model and pinned revision | Served name | Address |
 | --- | --- | --- | --- |
@@ -708,6 +729,116 @@ To run the GPU checks by hand, from the checkout: `deploy/autostart/gpu-prefligh
 
 Deploying an update does not change: `git pull` and `docker compose -p app-assignment-1 up -d --build --wait` as above. The next boot starts the newly built images. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
 
+## Offline evaluation
+
+[`scripts/run_eval.py`](scripts/run_eval.py) measures intent accuracy on a fixed set of messages. The primary set is the official [Banking77](https://github.com/PolyAI-LDN/task-specific-datasets) test set (3,080 messages, 40 per intent; PolyAI, CC BY 4.0). The script downloads it at a pinned commit, checks its SHA-256 and caches it in `data/cache/`. `--dataset-csv` takes any CSV with `text` and `intent` columns instead, such as the fresh set once it exists. For a CSV that holds several splits in a `split` column, such as the Banking77 dev split, add `--split dev` to keep only those rows; results keep each row's number in the whole file. The files are sorted by intent, so `--limit N` covers only the first few intents. For a quick check across all of them, use `--sample N`: N messages spread evenly over the intents, the same ones every time for the same `--seed` (6700 by default). `--sample 154` gives two per intent.
+
+Targets:
+
+| Target | What it measures |
+| --- | --- |
+| `small`, `large` | One model called directly: the always-small and always-large baselines. Real vLLM with `--base-url` and `VLLM_API_KEY`, or `--mock` |
+| `gateway` | The whole system through `POST /v1/chat`: routing, fallbacks and format checks. Only a stack you run yourself; it refuses other hosts unless `--allow-remote` |
+| `oracle` | Worked out from the small and large results, with no calls: the large model only where it is right and the small model is wrong. The best any router over these two models could do |
+
+On the real models, from the CPU instance (the GPU servers accept no other host):
+
+```bash
+export VLLM_API_KEY=$(cat ~/.vllm_api_key)
+uv run python scripts/run_eval.py run --target small --base-url http://GPU_PRIVATE_IP:8001 --out eval/test-small.jsonl
+uv run python scripts/run_eval.py run --target large --base-url http://GPU_PRIVATE_IP:8002 --out eval/test-large.jsonl
+uv run python scripts/run_eval.py score eval/test-small.jsonl eval/test-large.jsonl --top 10
+uv run python scripts/run_eval.py oracle eval/test-small.jsonl eval/test-large.jsonl
+```
+
+How it scores, following the integration plan:
+- **Accuracy.** A failed call counts as wrong. A model called directly gets the gateway's format checks, so a reply that fails them counts as the fallback apology a customer would see, which carries `unknown`. `unknown` is wrong for a Banking77 message, and right only where the gold label is `unknown` (the fresh set has some).
+- **Macro F1** averages F1 over the Banking77 intents with at least one gold message in the run; `unknown` is never one of them. On the full official test set that is all 77. On `--limit`, the dev split or the fresh set, the classes depend only on the gold labels, so every target on the same rows is averaged over the same classes, and a wrong guess outside the gold set can't score below answering `unknown`. `score --json` gives the count as `macro_f1_classes`.
+- **Per class:** `score --json` adds recall per intent. With 40 messages per intent in the official test set, one miss moves a class by 2.5 points.
+- Accuracy comes with a 95% Wilson interval, so small runs (`--limit`) show their uncertainty.
+- **What the format check cost.** For the small and large targets, `score` also prints the format failures by type, the intent accuracy before the check (the model's own intent, as if every reply passed), and how many right intents the check turned into the apology. The gateway target only returns the checked intent, so it shows the failures by type alone.
+- **Where it goes wrong:** `score --top N` lists the N intents with the lowest recall and the N most common mistakes, as gold intent and the model's own answer. `score --json` includes the top 20 mistakes (or `--top N`).
+
+**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, almost never escalates on the real models (1% of dev messages); the measured candidates are below, under [Results on the real models](#results-on-the-real-models). The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
+
+```bash
+uv run python scripts/run_eval.py run --target small --base-url http://GPU_PRIVATE_IP:8001 \
+  --dataset-csv data/banking77_split.csv --split dev --out eval/dev-small.jsonl
+uv run python scripts/run_eval.py run --target large --base-url http://GPU_PRIVATE_IP:8002 \
+  --dataset-csv data/banking77_split.csv --split dev --out eval/dev-large.jsonl
+uv run python scripts/run_eval.py escalation eval/dev-small.jsonl eval/dev-large.jsonl
+```
+
+For each threshold it prints accuracy, macro F1, how many messages went to the large model, and how many of those the large model got right where the small one was wrong (`gained`) or the reverse (`lost`). `--thresholds 0.2,0.4` picks the thresholds and `--json` gives the same as JSON. Pick the threshold on the dev split (1,989 messages) and check it once on the test set; the command says so when it is given test-set results. The replay assumes the large model is usable and has time left, which a live request may not. A failed small call is the same at every threshold: the gateway tries the large model for it as a fallback, not an escalation. Results from before the runner saved confidence are refused; run the small target again into a new file.
+
+Results are JSONL: a `run` line with the dataset's SHA-256, the target, the model, `option_set_version` and the git commit, then one line per message keyed by its row in the dataset. They hold **no message or reply text**. A stopped run continues when you rerun the same command from the same git commit; a different commit is refused, so one file never mixes two versions of the code. A cut-off last line (after a kill or a full disk) is dropped and that message sent again.
+
+Failed calls come in two kinds, and both count as wrong:
+- **Kept**, because they are what a customer would have got: invalid output from the model (`BackendOutputError`), or an error status from the gateway (`unavailable` for a 503, `HTTP422` for a message it refuses). A rerun does not send these again.
+- **Retried**, because they are harness problems: timeouts, refused connections, a 502 from the proxy. `score` says how many are left; rerun the same command to retry them before reporting numbers.
+
+On the mock models, both score about 4% on the official test set: the mock matches keywords for 10 intents and answers `unknown` to the rest. That checks the runner, not the models.
+
+### Results on the real models
+
+**Measured on November 29, 2026,** on main at `e8646cd` plus the confidence fix in #167 (commit `f24747b`). That fix changes only the saved confidence, not the intent or the format check. The runs used the official Banking77 test set (3,080 messages) and the Banking77 dev split (1,989 messages), each model called directly, one run per model per set, temperature 0, from the CPU instance.
+
+| | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Test set accuracy (95% CI) | 0.537 (0.519–0.554) | 0.658 (0.642–0.675) |
+| Test set macro F1 | 0.545 | 0.667 |
+| Test set format failures | 27 (0.9%), all `unknown_policy_facts` | 0 |
+| Test set failed calls | 1 `BackendOutputError` | 0 |
+| Dev split accuracy (95% CI) | 0.518 (0.496–0.540) | 0.644 (0.622–0.664) |
+| Dev split format failures | 25 (22 `unknown_policy_facts`, 3 `missing_policy_facts`) | 0 |
+
+The oracle router over the two scores 0.697 on the test set (macro F1 0.711), with the large model on 495 of the 3,080 messages (16%). That is the most any router choosing between these two models could reach on this set.
+
+**The November 26 run** (commit `e2db4fd`, test set only, [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690)) gave 0.536 and 0.658, with 25 and 1 format failures and the same oracle (0.697, large on 494). So main reproduces it within a point. The large model's one failure then was an `empty_reply`, which #131 no longer fails.
+
+**With #161's reply schema** (merged November 30). #161 limits each carded intent to its own card's facts, lets intents with no card list up to 3 facts, which the gateway drops (#127), and still gives `unknown` an empty fact list. The test set, run on the same night with the schema that merged, applied to `5c80fa4`:
+
+| Test set | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Accuracy (95% CI) | 0.544 (0.527–0.562) | 0.658 (0.642–0.675) |
+| Macro F1 | 0.551 | 0.667 |
+| Format failures | 0 (27 in the table above) | 0 |
+| Failed calls | 0 | 0 |
+
+So the schema removes the small model's format failures and gains it 0.7 points, and leaves the large model where it was. The first version of #161 forced an empty fact list on intents with no card. The large model then wrote whitespace after `"policy_facts": [` until it ran out of tokens: 91 failed calls and 0.637. Allowing a few facts fixed that (#161, comment of November 30). These runs saved no confidence scores, so the escalation numbers below are from the schema before #161, and the dev split was not rerun.
+
+**Escalation threshold, picked on the dev split.** The gateway's rule replayed over the dev runs (`run_eval.py escalation`). The share is the messages that also went to the large model. `Gained` is messages the large model got right where the small one was wrong; `lost` is the reverse.
+
+| Threshold | Dev accuracy | Share to large | Gained / lost |
+| --- | --- | --- | --- |
+| none (small alone) | 0.518 | 0% | |
+| 0.5 (the default) | 0.519 | 1% | 5 / 2 |
+| 0.9 | 0.543 | 11% | 71 / 20 |
+| 0.99 | 0.562 | 22% | 125 / 38 |
+| 0.999 | 0.574 | 31% | 163 / 51 |
+| 0.9999 | 0.587 | 41% | 197 / 60 |
+| 0.99999 | 0.609 | 58% | 254 / 73 |
+| 0.999999 | 0.619 | 70% | 286 / 84 |
+| always large | 0.644 | 100% | |
+
+Checked once on the test set: 0.99 gives 0.582 with 22% sent to the large model, and 0.999 gives 0.597 with 31%. That's +4.5 and +6.0 points over the small model alone, close to the dev split's +4.4 and +5.6.
+
+What it shows:
+- **The token confidence carries a little signal.** Escalating that share of messages at random would give about 0.546 at 22% and 0.557 at 31% on dev (and 0.564 and 0.574 on the test set). The confidence beats that by 1.5 to 2.5 points; the rest of the gain comes from using the large model more.
+- **The scores sit very close to 1.** Of the 1,961 scored dev replies, 58% score 0.9999 or more and 13% of all dev replies score exactly 1.0; the lowest is 0.34. So a useful threshold is 0.99 or higher; at the default of 0.5, escalation almost never happens.
+- **Escalation costs a second model call.** An escalated message waits for both models. Whether +4 to +6 points is worth 22–31% more large-model calls is a choice for the team. `APP_ESCALATION_ENABLED` stays off and the default stays 0.5 until then.
+- **Until #167 merges,** the gateway gets no score on real vLLM. vLLM's logprobs end with `<|im_end|>`, which `label_confidence` did not expect, so escalation never fires.
+
+Other things these runs show (from `score --top 10`; the November 26 run showed the same):
+- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's schema rules them out on the test set (above).
+- **`get_physical_card` is never right** on either model, mostly answered `change_pin` (25 and 33 times). Its label description doesn't match the Banking77 messages under it (#164).
+- **The commonest mistakes are near-synonym Banking77 pairs,** such as `unable_to_verify_identity` and `why_verify_identity` answered `verify_my_identity`, and `getting_virtual_card` answered `get_disposable_virtual_card`.
+- **Latency is not comparable** between these runs: small and large ran at the same time on the shared GPU, and four requests at a time each.
+
+From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
+
+Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, the escalation sweep and the dev split with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
+
 ## Tests and project layout
 
 ```bash
@@ -730,7 +861,7 @@ docker stop gateway-test-db
 CI runs these checks, the frontend tests and build, a Compose smoke test through port 8080, and a check that Prometheus reports the gateway target as up. Frontend tests (Vitest and Testing Library, with `fetch` stubbed) cover the chat round trip, the details panel, error messages, and the Health screen in healthy and degraded states. Tests cover all ten intents, unknown messages, Jev failure and timeout, the rule router, backend fallback, label checks, the monitor and controller rules, request validation, policy grounding, settings overrides, bounded history, health responsiveness during simulated inference, the Prometheus metrics (values after requests, no message text, not served through Caddy) and the store contract.
 
 - `src/app_assignment_1/`: settings, API contracts, routing interface, mock service, the monitor and controller, Prometheus metrics, and the request store (`store.py`, with SQL migrations in `migrations/`).
-- `frontend/`: the React + Vite app (`src/components/ChatView.jsx`, `HealthView.jsx`, `JevView.jsx`, `Sidebar.jsx`) and its Dockerfile. The Jev screen shows mock or real mode, the circuit breaker, token usage and intent agreement, refreshed every five seconds. Failed polls hide stale readings until recovery. Deployments and Chaos mode screens remain planned.
+- `frontend/`: the React + Vite app (`src/components/ChatView.jsx`, `HealthView.jsx`, `JevView.jsx`, `MetricsView.jsx`, `Sidebar.jsx`) and its Dockerfile. The Jev screen shows mock or real mode, the circuit breaker, token usage and intent agreement, refreshed every five seconds. Failed polls hide stale readings until recovery. Deployments and Chaos mode screens remain planned.
 - `config/`: validated mock behavior, editable without Python changes.
 - `Dockerfile` (gateway), `frontend/Dockerfile` (proxy and app), `compose.yml` (gateway, postgres, proxy, prometheus), `Caddyfile`, `prometheus/prometheus.yml`: deployment with one published port. `compose.gpu.yml` (vllm-small, vllm-large): the GPU host, bound to its private IP.
 - `tests/`: unit and API tests. `scripts/smoke_compose.py`: public-proxy smoke test.

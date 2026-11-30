@@ -74,6 +74,7 @@ def settings(tmp_path: Path) -> Settings:
         backends_path=paths["backends"],
         versions_path=versions,
         operator_token=TOKEN,
+        rate_limit_per_minute=0,  # the tests send bursts
     )
 
 
@@ -633,6 +634,7 @@ def test_a_canary_whose_calls_fail_leaves_stable_serving(tmp_path: Path):
         versions_path=versions,
         canary_version="v2",
         canary_percent=50,
+        rate_limit_per_minute=0,
     )
     with TestClient(create_app(settings)) as client:
         responses = [

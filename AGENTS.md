@@ -9,37 +9,49 @@ Smart AI Gateway (DSAN 6700 final project): a FastAPI gateway that routes bankin
 ## Layout
 
 - `src/app_assignment_1/api.py`: FastAPI app, the `/v1/chat`, `/v1/requests/{id}` and `/v1/health` routes, `GET`/`PUT /v1/release` (canary), the operator routes (`/v1/operator/models/{name}/disable`, `/enable`, `/release` and `/rollback`, `/v1/faults` and `/v1/faults/jev`, behind `APP_OPERATOR_TOKEN`), and the internal `/metrics` route.
+- `src/app_assignment_1/logs.py`: loguru setup (JSON lines or text, stdlib logging routed through it), the per-request fields (`annotate`, `add_tokens`) and `scrub`, which drops fields named like a message, reply or secret. Never log message text, replies or keys; log codes, counts and durations.
+- `src/app_assignment_1/middleware.py`: pure-ASGI middleware: `X-Request-ID` (kept only if plain, else new), the `APP_MAX_BODY_BYTES` limit (413), and one `request completed` log line per request.
+- `src/app_assignment_1/ratelimit.py`: per-client token bucket for `/v1/chat` and `/v1/chat/stream` (429 with `Retry-After`; `APP_RATE_LIMIT_PER_MINUTE`, `APP_RATE_LIMIT_BURST`, `APP_TRUST_FORWARDED_FOR`). Scripts that send bursts (demo, measure) need `APP_RATE_LIMIT_PER_MINUTE=0`.
+- `src/app_assignment_1/retry.py`: exponential backoff with full jitter; `VLLMBackend` uses it for timeouts, refused connections, 502/503/504 and 429 inside the attempt budget. Why a repeat is safe is in its docstring. Jev is never retried (paid call; the breaker and rule router are its fallback).
+- `src/app_assignment_1/streaming.py`: SSE for `/v1/chat/stream`: `progress` events, then one `result` or `error`.
 - `src/app_assignment_1/auth.py`: `require_operator`, the operator token check every operator route uses (403 while `APP_OPERATOR_TOKEN` is unset, 401 for a missing or wrong token).
 - `src/app_assignment_1/service.py`: gateway flow and reply format checks; saves requests and interventions to the store.
 - `src/app_assignment_1/store.py`: `Store` interface, `MemoryStore` (default) and `PostgresStore` (psycopg 3, plain SQL), plus the migration runner.
 - `src/app_assignment_1/migrations/`: numbered SQL files applied once at startup. Add a new file for schema changes; never edit one that has run.
 - `src/app_assignment_1/router.py`: `Router` interface returning a `JevResult` (route and intent answers), `MockJevRouter`, and the fallback `RuleRouter`.
 - `src/app_assignment_1/jev.py`: the real Jev client (`TypeSafeJevRouter`), one TypeSafe call with the route and intent questions; the app uses it when `APP_JEV_MODE=real` (default `mock`).
-- `src/app_assignment_1/vllm.py`: `VLLMBackend`, the real Qwen client (one OpenAI-style chat call to vLLM with a JSON schema), and its typed failures.
+- `src/app_assignment_1/vllm.py`: `VLLMBackend`, the real Qwen client (one OpenAI-style chat call to vLLM with a JSON schema that has one branch per policy card, so a reply can only list its own card's facts), and its typed failures, including a reply cut off at `max_tokens`.
 - `src/app_assignment_1/real_backends.py`: builds the two `VLLMBackend`s and their HTTP clients when `APP_PROVIDER_MODE=real`.
+- Second Jev call (reply check): after the reply is built, `Gateway` can send the message and reply to Jev (`check_reply` on the router; `ReplyCheck` record; `jev_reply_checks` table; `gateway_reply_check_*` metrics) and compare with the first call. Off unless `APP_JEV_REPLY_CHECK_ENABLED`; it never delays the customer and never touches the Jev breaker.
+- `src/app_assignment_1/confidence.py`: token confidence for the small model's intent (joint probability of the label's tokens from vLLM logprobs) and `ScoredReply`; the gateway escalates to the large model below `APP_ESCALATION_THRESHOLD` when `APP_ESCALATION_ENABLED` (off by default).
 - `src/app_assignment_1/breaker.py`: the Jev circuit breaker; while it is open the gateway skips Jev and uses the rule router.
 - `src/app_assignment_1/backends.py`: `Backend` interface and `MockBackend` (the mock Qwen backends).
+- `src/app_assignment_1/no_match.py`: the fixed no-match replies: a short one for a pure greeting, thanks or goodbye, and one that lists a few topics for everything else. Templated; no model text or customer text is shown.
 - `src/app_assignment_1/intents.py`: keyword matching over the configured intents, shared by the mocks.
 - `src/app_assignment_1/banking77.py`: the Banking77 development split (`make_split`, `load_split`) for offline evaluation; dev is 20% of Banking77 train per intent, seeded.
 - `src/app_assignment_1/labels.py`: loads the shared labels (77 Banking77 intents plus `unknown`) and derives `option_set_version`.
 - `src/app_assignment_1/monitor.py`: in-memory failure monitor (format failures and failed calls) and `Controller`; new interventions and window samples wait in `unsaved` and `unsaved_samples` until the gateway stores them, and `restore` rebuilds the windows and running cooldowns at startup. While a new release is watched, the controller rolls it back instead of disabling the model.
+- `src/app_assignment_1/evaluation.py`: offline evaluation: loads the official Banking77 test set (pinned download) or a `text,intent` CSV, mirrors the gateway's format checks, scores accuracy and macro F1 over the 77 intents, builds the oracle router from the small and large results, and replays the gateway's low-confidence escalation over them at any threshold (`escalate`, `escalation_sweep`).
 - `src/app_assignment_1/releases.py`: model releases: the version each model serves (`base` or one from `config/releases.json`), the rollback target, and the release events saved through `Store` and reloaded at startup.
 - `src/app_assignment_1/probe.py`: offline linear probe skeleton and gate check; not used by the gateway. See `docs/PROBE.md`.
 - `src/app_assignment_1/probe_modellens.py`: `ModelLensExtractor`, the real activation extractor for the probe, built on ModelLens. Needs the optional `probe` extra (`uv sync --extra dev --extra probe`); not used by the gateway.
 - `src/app_assignment_1/records.py`: `JevAssessment` records for the semantic monitor and the checks on them. The gateway builds two records per request and saves them with the request through `Store`.
 - `src/app_assignment_1/semantic.py`: in-memory semantic monitor; scores each model's intent against Jev's intent answer, per model, with coverage and a baseline; only when Jev and the model are both mocks or both real (`Backend.mocked`). The controller acts on it only with `APP_SEMANTIC_ACTIONS_ENABLED` (off by default).
+- `src/app_assignment_1/metrics_catalog.py`: loads and renders the metrics catalog, `config/metrics.yaml` (targets, metric definitions and PromQL, kept once). Not read by the gateway; needs PyYAML from the `dev` extra. `docs/METRICS.md` is generated from the YAML by `scripts/build_metrics_docs.py` (`--check` fails if stale). `tests/test_metrics_catalog.py` fails when the dashboard, alerts, settings defaults or docs drift from it. Thresholds that are `APP_` settings stay in `config.py`; the catalog only names them.
 - `src/app_assignment_1/metrics.py`: Prometheus metrics for the gateway, served at the internal `/metrics` path (not proxied by Caddy).
 - `src/app_assignment_1/release.py`: canary releases: config versions, the release (stable, canary, share) and the per-request split. See `docs/CANARY.md`.
 - `src/app_assignment_1/schemas.py`: Pydantic API contracts and config models.
 - `src/app_assignment_1/config.py`: cached Pydantic Settings.
 - `src/app_assignment_1/__init__.py`: package version.
-- `frontend/`: React (Vite) app with Chat, Health and Jev screens; `frontend/Dockerfile` builds it into the Caddy image.
+- `frontend/`: React (Vite) app with Chat and Health screens, plus Jev and Metrics under Settings in the sidebar; `frontend/Dockerfile` builds it into the Caddy image.
 - `config/`: `labels.json` (the 78 labels Jev and Qwen classify into), `intents.json`, `policy_cards.json`, `backends.json`, `releases.json` (versions an operator can deploy to each model), `versions.json` (config versions for canary releases), plus `backends.chaos.json`, `backends.outage.json` and `backends.labelswap.json` for simulated faults.
 - `tests/`: pytest suite. Frontend tests are in `frontend/src/App.test.jsx` and `frontend/src/JevView.test.jsx`.
-- `scripts/smoke_compose.py`: smoke test against the public proxy.
-- `scripts/measure_recovery.py`: sets each simulated fault on the small model through `/v1/faults`, then measures how long the controller takes to act, what customers got meanwhile, false interventions, and how long until the model serves again. Needs `APP_OPERATOR_TOKEN`; refuses any host but localhost unless told otherwise. `compose.measure.yml` turns semantic actions on with the mock baseline so the label-swap scenario can run.
+- `scripts/smoke_compose.py`: smoke test against the public proxy. Reads the Jev and Qwen modes from `/v1/health` and checks each one, so it passes on the all-mock stack (CI) and on the testers' stack (real Jev: three paid TypeSafe calls). Tested in `tests/test_smoke_compose.py`.
+- `scripts/run_eval.py`: the evaluation runner. `run` sends each message to one target (`small` or `large` directly, real vLLM or `--mock`, or `gateway` through `/v1/chat` on a local stack) and writes JSONL with no message or reply text (the small and large targets also save the intent's confidence); `score`, `oracle` and `escalation` (the threshold sweep) read those files. Downloads go to `data/cache/`, which git ignores.
+- `scripts/measure_recovery.py`: runs the chaos scenarios in groups A–E of `docs/CHAOS_SCENARIOS.md` (`CATALOG`; B1–B3 by default) through `/v1/faults` and the operator routes, then measures how long the controller takes to act, what customers got meanwhile, false interventions, and how long until the model serves again. Needs `APP_OPERATOR_TOKEN`; refuses any host but localhost unless told otherwise. `compose.measure.yml` turns semantic actions on with the mock baseline so the label-swap scenario can run.
 - `scripts/make_banking77_split.py`: downloads Banking77 at a pinned commit and writes `data/banking77_split.csv`; `--check` fails if it differs.
 - `data/banking77_split.csv`: the committed split (`text`, `intent`, `split`, `source_row`); source, paper and licence in `data/README.md`. Banking77 is by PolyAI, CC BY 4.0. A test pins its SHA-256. Never regenerate it with different settings once results depend on it.
+- `scripts/evaluate_jev_order.py`: the Jev route-order experiment. `run` calls the real Jev client on dev-split messages with the two route options in each order (needs `APP_JEV_API_KEY` and a `--max-calls` budget; saves no message text; a rerun retries failed calls); `summarize` prints the flip rate minus the same-order disagreement, a verdict, and the other measures with bootstrap intervals. Not run against real Jev yet.
 - `scripts/probe_false_pass.py`: simulates how often the probe gate passes with no signal (see `docs/PROBE.md`).
 - `scripts/e2e_check.py`: end-to-end check of a running gateway (routing, reply format, monitors, optional Prometheus counters); labels the run mock or real from `/v1/health`. Python 3.9, standard library only. See `docs/E2E_CHECK.md`.
 - `scripts/export_analysis.py`: exports requests and Jev assessments from Postgres as JSON Lines for analysis, without reply text.
@@ -51,7 +63,7 @@ Smart AI Gateway (DSAN 6700 final project): a FastAPI gateway that routes bankin
 - `compose.gpu.yml`: a separate Compose project for the GPU host. `vllm-small` (Qwen3-1.7B, port 8001) and `vllm-large` (Qwen3-4B, port 8002), with pinned vLLM and model revisions. The model cache is a host directory, `MODEL_CACHE_DIR` (an attached volume on Jetstream2). Each binds only to `VLLM_BIND_IP` from `env/gpu.env` and requires the bearer key `VLLM_API_KEY` on `/v1`; all three settings are required (template `env/gpu.env.example`; the real file is ignored by git). `tests/test_compose_ports.py` checks the port rules.
 - `deploy/autostart/`: systemd units that start each instance's Compose stack at boot (`smart-gateway-cpu.service`, `smart-gateway-gpu.service`), and `gpu-preflight.sh`, which checks the private IP, the model volume and the GPU first. Install steps are in the README, Start at boot. `tests/test_autostart.py` checks the units' Compose commands.
 - `Caddyfile`: serves the React app on port 8080, proxies `/v1`, `/docs`, `/redoc` and `/openapi.json` to the gateway, and `/grafana` to Grafana. Never add `/metrics`.
-- `grafana/`: provisioned data sources (Prometheus, and Postgres through the read-only `grafana_ro` role from `db-setup.sql`), the dashboard JSON, generated by `scripts/build_grafana_dashboard.py` (`--check` fails if the JSON is stale). Grafana has no published port; Caddy serves it at `/grafana` as an anonymous viewer and the React Metrics screen embeds it. `tests/test_grafana.py` checks every panel query against the series the gateway serves.
+- `grafana/`: provisioned data sources (Prometheus, and Postgres through the read-only `grafana_ro` role from `db-setup.sql`), the summary and full dashboard JSON, generated by `scripts/build_grafana_dashboard.py` (`--check` fails if the JSON is stale); it takes targets, models and the metrics catalog's PromQL from `config/metrics.yaml`. Grafana has no published port; Caddy serves it at `/grafana` as an anonymous viewer and the React Metrics screen embeds it. `tests/test_grafana.py` checks every panel query against the series the gateway serves.
 - `prometheus/prometheus.yml`: Prometheus scrape config; scrapes `gateway:8000/metrics` on the Compose network. `prometheus/alerts.yml`: alert rules (no Alertmanager yet), tested by `prometheus/alerts_test.yml` with promtool and by `tests/test_alert_rules.py`.
 - `docs/MONITORING.md`: the monitoring and recovery runbook, with one section per alert; each alert's `runbook_url` links to it, and a test checks the sections match the rules.
 - `docs/CHAOS_SCENARIOS.md`: the planned chaos scenarios, what each injects, what the gateway should do and what to measure. A plan; nothing in it is measured unless it says so.
@@ -98,6 +110,10 @@ uv run python scripts/render_architecture.py
 
 # Smoke test the running stack
 python3 scripts/smoke_compose.py http://localhost:8080
+
+# Evaluation on the mocks (see README, Offline evaluation, for the real models)
+uv run python scripts/run_eval.py run --target small --mock --out eval/mock-small.jsonl
+uv run python scripts/run_eval.py score eval/mock-small.jsonl
 
 # Chaos mode, a simulated outage or a label swap, then back to normal
 docker compose -f compose.yml -f compose.chaos.yml up -d --build --wait
