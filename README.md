@@ -1,5 +1,8 @@
 # Smart AI Gateway
 
+**Team:** Sebastian Villalobos, Verness Chin, Pavlos Baffes, Yanzhen Gao, Jackson Howes, Eric Kim.
+
+
 Who owns what: [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md) · What is built: [docs/architecture.svg](docs/architecture.svg) · Beta testers: [USER_BRIEF.md](USER_BRIEF.md)
 
 A mocked banking-support gateway for DSAN 6700 Deliverable 2, with a React chat app in front of it. Send a customer message and get a reply from a fictional policy card, tagged `standard` or `complex`, with the intent and routing trace one click away. A Health screen shows the models and the self-healing controller.
@@ -124,7 +127,7 @@ A model can return a well-formed reply for the wrong intent, which the format ch
 - **Visibility:** `GET /v1/health` has `semantic` (per model: counts, `disagreement_rate`, `coverage`, `status`) and `semantic_rules`. `/metrics` has `gateway_semantic_samples_total`, `gateway_semantic_disagreement_rate`, `gateway_semantic_coverage` and `gateway_semantic_above_baseline`. The rate and coverage gauges are absent while a model has no data, so an empty window never reads as 0%.
 - **Like with like:** a reply is only compared when Jev and the model are both mocks or both real. Real Jev answers over 78 labels while the mock models know 10 intents, so a mix would disagree by design. Those replies are counted in `not_compared` in `/v1/health` and `gateway_semantic_not_compared_total`, and stay out of the windows.
 
-- **Escalation:** the small model's reply carries a token confidence for its intent: the joint probability of the intent label's tokens, from the logprobs vLLM returns (`confidence.py`). The mock models give 0.9 for a keyword match and 0.3 for no match; that measures nothing. When the score is below `APP_ESCALATION_THRESHOLD` (default 0.5, a placeholder) and `APP_ESCALATION_ENABLED=true` (default off), the large model answers the same message within the time left, and its reply is used if it passes the format check. Otherwise the customer keeps the small model's reply. Both replies go to the monitors. The trace has `escalation_score` and `escalated`, and `fallback_reason` includes `low_confidence_escalation`; Postgres copies both into columns. `/metrics` has `gateway_escalation_score` (a histogram, recorded with escalation on or off) and `gateway_escalations_total` by outcome: `escalated`, `shadow` (below the threshold with escalation off), `large_unusable`, `no_time`, `large_failed` and `large_format_failed`. The linear probe would replace token confidence only if it passes its gate (`docs/PROBE.md`).
+- **Escalation:** the small model's reply carries a token confidence for its intent: the joint probability of the intent label's tokens, from the logprobs vLLM returns (`confidence.py`). The mock models give 0.9 for a keyword match and 0.3 for no match; that measures nothing. When the score is below `APP_ESCALATION_THRESHOLD` (default 0.5; measured on the real models, 0.99 and 0.999 are the candidates, see [Results on the real models](#results-on-the-real-models)) and `APP_ESCALATION_ENABLED=true` (default off), the large model answers the same message within the time left, and its reply is used if it passes the format check. Otherwise the customer keeps the small model's reply. Both replies go to the monitors. The trace has `escalation_score` and `escalated`, and `fallback_reason` includes `low_confidence_escalation`; Postgres copies both into columns. `/metrics` has `gateway_escalation_score` (a histogram, recorded with escalation on or off) and `gateway_escalations_total` by outcome: `escalated`, `shadow` (below the threshold with escalation off), `large_unusable`, `no_time`, `large_failed` and `large_format_failed`. The linear probe would replace token confidence only if it passes its gate (`docs/PROBE.md`).
 
 - **Semantic actions:** off by default (`APP_SEMANTIC_ACTIONS_ENABLED=false`), so the monitor only reports. When they are on and a model's status is `above_baseline`, the controller disables it for `APP_CONTROLLER_COOLDOWN_SECONDS`. It does so only while the other model is serving and has answered recently without failing: its failure window has calls, and its failure rate is below `APP_MONITOR_FAILURE_THRESHOLD`. A model that fails every call stays usable until its own window fills, and an empty window after a re-enable says nothing, so neither counts. Otherwise the controller logs `kept_last_backend` once. The other model can still start failing after the disable. So a model disabled only for its intents stays a last resort: when no other model answers, the gateway calls it anyway, with `fallback_reason` ending in `semantic_last_resort`, because a reply with a possibly wrong intent beats a 503. A model disabled for failures is never a last resort. A last resort keeps being called even if some of its own calls fail, like the last enabled model: a model that answers some calls beats a certain 503. If a model's cooldown ends while another model's call is running, the gateway tries it in the same request. This holds with semantic actions off too: when the only usable model fails, a model whose failure cooldown ended during that call answers the request instead of a 503. `/v1/health` shows `disabled_for` (`failure` or `semantic`) and `answering` for each model. The intervention reason gives the disagreement rate and the baseline. Only replies on the model's own route can trigger an action; a rerouted reply never does. Low coverage and a missing baseline never cause an action. With actions on, any re-enable also starts the model's semantic window again; with actions off, the semantic report keeps its window across a cooldown.
 
@@ -336,7 +339,7 @@ The `grafana` service (Grafana 12.3.0) shows the metrics as plots, in a light th
 `prometheus/alerts_test.yml` tests each alert with promtool, including cases that must not fire. CI runs it, and checks that Compose's Prometheus loaded the rules. `tests/test_alert_rules.py` checks that every metric the rules use is one the gateway serves. To run the promtool tests locally:
 
 ```bash
-docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" -w /etc/prometheus --entrypoint promtool prom/prometheus:v3.15.1 test rules alerts_test.yml
+docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" -w /etc/prometheus --entrypoint promtool prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2 test rules alerts_test.yml
 ```
 
 To see firing alerts in the running stack:
@@ -420,7 +423,7 @@ Use public or fictional demo messages. The mock does not send messages to Jev or
 Use Python 3.13 as in CI. Install [uv](https://docs.astral.sh/uv/) first.
 
 ```bash
-uv sync --extra dev --frozen
+uv sync --frozen
 uv run uvicorn app_assignment_1.api:app --host 127.0.0.1 --port 8000
 ```
 
@@ -593,7 +596,7 @@ Open `http://YOUR_INSTANCE_IP:8080` and send a chat message. Leave Compose runni
 
 ## GPU host (vLLM)
 
-The two Qwen models run on a separate Jetstream2 GPU instance, using [`compose.gpu.yml`](compose.gpu.yml). The gateway does not call them yet: it still uses the mock backends until the Qwen backends are wired in. This section sets up the servers, so the client and the probe have something real to test against.
+The two Qwen models run on a separate Jetstream2 GPU instance, using [`compose.gpu.yml`](compose.gpu.yml). The gateway calls them when `APP_PROVIDER_MODE=real` (see [Real Qwen in Compose](#real-qwen-in-compose)); Compose and CI use the mock backends by default. [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) says which mode each instance runs now. This section sets up the servers.
 
 | Server | Model and pinned revision | Served name | Address |
 | --- | --- | --- | --- |
@@ -641,7 +644,7 @@ ssh exouser@CPU_PUBLIC_IP 'wc -c < ~/.vllm_api_key'   # 65: 64 characters and a 
 
 Change `~/app-assignment-1` if you cloned somewhere else. Do not send the key through GitHub, team chat or email. To change it, set a new `VLLM_API_KEY` in `env/gpu.env`, restart both servers (`down`, then `up -d --wait`) and copy it again.
 
-**Check from the CPU instance**, in a checkout with `uv sync --extra dev --frozen`:
+**Check from the CPU instance**, in a checkout with `uv sync --frozen`:
 
 ```bash
 export VLLM_API_KEY=$(cat ~/.vllm_api_key)
@@ -741,6 +744,8 @@ Targets:
 | `gateway` | The whole system through `POST /v1/chat`: routing, fallbacks and format checks. Only a stack you run yourself; it refuses other hosts unless `--allow-remote` |
 | `oracle` | Worked out from the small and large results, with no calls: the large model only where it is right and the small model is wrong. The best any router over these two models could do |
 
+**The gateway target and the rate limit.** Since #156, `/v1/chat` allows each client 120 requests a minute (a burst of 30), and the runner counts as one client. So on a stack with the default settings, most of a gateway run gets a 429 and has to be sent again. On the stack you run it against, put `APP_RATE_LIMIT_PER_MINUTE=0` in `env/.env` and start it again; `score` says so when a run hit the limit. Never change it on the deployment testers use.
+
 On the real models, from the CPU instance (the GPU servers accept no other host):
 
 ```bash
@@ -759,7 +764,7 @@ How it scores, following the integration plan:
 - **What the format check cost.** For the small and large targets, `score` also prints the format failures by type, the intent accuracy before the check (the model's own intent, as if every reply passed), and how many right intents the check turned into the apology. The gateway target only returns the checked intent, so it shows the failures by type alone.
 - **Where it goes wrong:** `score --top N` lists the N intents with the lowest recall and the N most common mistakes, as gold intent and the model's own answer. `score --json` includes the top 20 mistakes (or `--top N`).
 
-**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, is a placeholder. The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
+**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, almost never escalates on the real models (1% of dev messages); the measured candidates are below, under [Results on the real models](#results-on-the-real-models). The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
 
 ```bash
 uv run python scripts/run_eval.py run --target small --base-url http://GPU_PRIVATE_IP:8001 \
@@ -777,7 +782,67 @@ Failed calls come in two kinds, and both count as wrong:
 - **Kept**, because they are what a customer would have got: invalid output from the model (`BackendOutputError`), or an error status from the gateway (`unavailable` for a 503, `HTTP422` for a message it refuses). A rerun does not send these again.
 - **Retried**, because they are harness problems: timeouts, refused connections, a 502 from the proxy. `score` says how many are left; rerun the same command to retry them before reporting numbers.
 
-On the mock models, both score about 4% on the official test set: the mock matches keywords for 10 intents and answers `unknown` to the rest. That checks the runner, not the models. No real-model results yet.
+On the mock models, both score about 4% on the official test set: the mock matches keywords for 10 intents and answers `unknown` to the rest. That checks the runner, not the models.
+
+### Results on the real models
+
+**Measured on November 29, 2026,** on main at `e8646cd` plus the confidence fix in #167 (commit `f24747b`). That fix changes only the saved confidence, not the intent or the format check. The runs used the official Banking77 test set (3,080 messages) and the Banking77 dev split (1,989 messages), each model called directly, one run per model per set, temperature 0, from the CPU instance.
+
+| | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Test set accuracy (95% CI) | 0.537 (0.519–0.554) | 0.658 (0.642–0.675) |
+| Test set macro F1 | 0.545 | 0.667 |
+| Test set format failures | 27 (0.9%), all `unknown_policy_facts` | 0 |
+| Test set failed calls | 1 `BackendOutputError` | 0 |
+| Dev split accuracy (95% CI) | 0.518 (0.496–0.540) | 0.644 (0.622–0.664) |
+| Dev split format failures | 25 (22 `unknown_policy_facts`, 3 `missing_policy_facts`) | 0 |
+
+The oracle router over the two scores 0.697 on the test set (macro F1 0.711), with the large model on 495 of the 3,080 messages (16%). That is the most any router choosing between these two models could reach on this set.
+
+**The November 26 run** (commit `e2db4fd`, test set only, [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690)) gave 0.536 and 0.658, with 25 and 1 format failures and the same oracle (0.697, large on 494). So main reproduces it within a point. The large model's one failure then was an `empty_reply`, which #131 no longer fails.
+
+**With #161's reply schema** (merged November 30). #161 limits each carded intent to its own card's facts, lets intents with no card list up to 3 facts, which the gateway drops (#127), and still gives `unknown` an empty fact list. The test set, run on the same night with the schema that merged, applied to `5c80fa4`:
+
+| Test set | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Accuracy (95% CI) | 0.544 (0.527–0.562) | 0.658 (0.642–0.675) |
+| Macro F1 | 0.551 | 0.667 |
+| Format failures | 0 (27 in the table above) | 0 |
+| Failed calls | 0 | 0 |
+
+So the schema removes the small model's format failures and gains it 0.7 points, and leaves the large model where it was. The first version of #161 forced an empty fact list on intents with no card. The large model then wrote whitespace after `"policy_facts": [` until it ran out of tokens: 91 failed calls and 0.637. Allowing a few facts fixed that (#161, comment of November 30). These runs saved no confidence scores, so the escalation numbers below are from the schema before #161, and the dev split was not rerun.
+
+**Escalation threshold, picked on the dev split.** The gateway's rule replayed over the dev runs (`run_eval.py escalation`). The share is the messages that also went to the large model. `Gained` is messages the large model got right where the small one was wrong; `lost` is the reverse.
+
+| Threshold | Dev accuracy | Share to large | Gained / lost |
+| --- | --- | --- | --- |
+| none (small alone) | 0.518 | 0% | |
+| 0.5 (the default) | 0.519 | 1% | 5 / 2 |
+| 0.9 | 0.543 | 11% | 71 / 20 |
+| 0.99 | 0.562 | 22% | 125 / 38 |
+| 0.999 | 0.574 | 31% | 163 / 51 |
+| 0.9999 | 0.587 | 41% | 197 / 60 |
+| 0.99999 | 0.609 | 58% | 254 / 73 |
+| 0.999999 | 0.619 | 70% | 286 / 84 |
+| always large | 0.644 | 100% | |
+
+Checked once on the test set: 0.99 gives 0.582 with 22% sent to the large model, and 0.999 gives 0.597 with 31%. That's +4.5 and +6.0 points over the small model alone, close to the dev split's +4.4 and +5.6.
+
+What it shows:
+- **The token confidence carries a little signal.** Escalating that share of messages at random would give about 0.546 at 22% and 0.557 at 31% on dev (and 0.564 and 0.574 on the test set). The confidence beats that by 1.5 to 2.5 points; the rest of the gain comes from using the large model more.
+- **The scores sit very close to 1.** Of the 1,961 scored dev replies, 58% score 0.9999 or more and 13% of all dev replies score exactly 1.0; the lowest is 0.34. So a useful threshold is 0.99 or higher; at the default of 0.5, escalation almost never happens.
+- **Escalation costs a second model call.** An escalated message waits for both models. Whether +4 to +6 points is worth 22–31% more large-model calls is a choice for the team. `APP_ESCALATION_ENABLED` stays off and the default stays 0.5 until then.
+- **Until #167 merges,** the gateway gets no score on real vLLM. vLLM's logprobs end with `<|im_end|>`, which `label_confidence` did not expect, so escalation never fires.
+
+Other things these runs show (from `score --top 10`; the November 26 run showed the same):
+- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's schema rules them out on the test set (above).
+- **`get_physical_card` is never right** on either model, mostly answered `change_pin` (25 and 33 times). Its label description doesn't match the Banking77 messages under it (#164).
+- **The commonest mistakes are near-synonym Banking77 pairs,** such as `unable_to_verify_identity` and `why_verify_identity` answered `verify_my_identity`, and `getting_virtual_card` answered `get_disposable_virtual_card`.
+- **Latency is not comparable** between these runs: small and large ran at the same time on the shared GPU, and four requests at a time each.
+
+From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
+
+Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, the escalation sweep and the dev split with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
 
 ## Tests and project layout
 
@@ -801,7 +866,7 @@ docker stop gateway-test-db
 CI runs these checks, the frontend tests and build, a Compose smoke test through port 8080, and a check that Prometheus reports the gateway target as up. Frontend tests (Vitest and Testing Library, with `fetch` stubbed) cover the chat round trip, the details panel, error messages, and the Health screen in healthy and degraded states. Tests cover all ten intents, unknown messages, Jev failure and timeout, the rule router, backend fallback, label checks, the monitor and controller rules, request validation, policy grounding, settings overrides, bounded history, health responsiveness during simulated inference, the Prometheus metrics (values after requests, no message text, not served through Caddy) and the store contract.
 
 - `src/app_assignment_1/`: settings, API contracts, routing interface, mock service, the monitor and controller, Prometheus metrics, and the request store (`store.py`, with SQL migrations in `migrations/`).
-- `frontend/`: the React + Vite app (`src/components/ChatView.jsx`, `HealthView.jsx`, `JevView.jsx`, `MetricsView.jsx`, `Sidebar.jsx`) and its Dockerfile. The Jev screen shows mock or real mode, the circuit breaker, token usage and intent agreement, refreshed every five seconds. Failed polls hide stale readings until recovery. Deployments and Chaos mode screens remain planned.
+- `frontend/`: the React + Vite app (`src/components/ChatView.jsx`, `HealthView.jsx`, `JevView.jsx`, `DeploymentsView.jsx`, `MetricsView.jsx`, `Sidebar.jsx`) and its Dockerfile. The Jev screen shows mock or real mode, the circuit breaker, token usage and intent agreement, refreshed every five seconds. Failed polls hide stale readings until recovery. The Deployments screen (under Settings) shows release status and history. On a mock-Qwen gateway, operators can deploy a catalog version or roll back using their operator token over HTTPS or localhost (including an SSH tunnel). The Chaos mode screen remains planned.
 - `config/`: validated mock behavior, editable without Python changes.
 - `Dockerfile` (gateway), `frontend/Dockerfile` (proxy and app), `compose.yml` (gateway, postgres, proxy, prometheus), `Caddyfile`, `prometheus/prometheus.yml`: deployment with one published port. `compose.gpu.yml` (vllm-small, vllm-large): the GPU host, bound to its private IP.
 - `tests/`: unit and API tests. `scripts/smoke_compose.py`: public-proxy smoke test.

@@ -274,7 +274,7 @@ def flaky_call(failures):
     """A call that raises the given exception the first time for each row."""
     seen = set()
 
-    def make(backend, labels, cards):
+    def make(backend, labels, cards, **_):
         async def call(message):
             if message.row in failures and message.row not in seen:
                 seen.add(message.row)
@@ -391,10 +391,10 @@ def test_resume_refuses_a_different_commit(tmp_path, monkeypatch):
         (422, "HTTP422", True),
         (413, "HTTP413", True),
         # About the harness or the stack, not the message: sent again.
-        (401, "HTTPStatusError", False),
-        (404, "HTTPStatusError", False),
-        (429, "HTTPStatusError", False),
-        (502, "HTTPStatusError", False),
+        (401, "HTTP401", False),
+        (404, "HTTP404", False),
+        (429, "HTTP429", False),
+        (502, "HTTP502", False),
     ],
 )
 def test_gateway_error_statuses(status, code, final):
@@ -789,7 +789,13 @@ def test_escalation_command_on_the_mocks(tmp_path, capsys):
     assert "small replies with a score 2/2" in text
     assert "This is the test set" not in text
     lines = [line.split() for line in text.splitlines() if line.startswith("  0.")]
-    assert [line[0] for line in lines] == ["0.00", "0.50", "0.95"]
+    assert [line[0] for line in lines] == ["0.0", "0.5", "0.95"]
+    # Thresholds near 1 print as given, not rounded to 1.00 (seen on real
+    # vLLM on 2026-11-29, where 0.999 and up all printed as 1.00).
+    assert run_eval.main([*args, "--thresholds", "0.99,0.999,0.99999"]) == 0
+    text = capsys.readouterr().out
+    rows = [line.split()[0] for line in text.splitlines() if line.startswith("  0.")]
+    assert rows == ["0.99", "0.999", "0.99999"]
     assert [line[3] for line in lines] == ["0", "1", "2"]
     assert run_eval.main([*args, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -818,3 +824,96 @@ def test_escalation_command_needs_scores_and_warns_on_the_test_set(tmp_path, cap
     with pytest.raises(SystemExit):
         run_eval.main(["escalation", str(paths["new"]), str(paths["large"]),
                        "--thresholds", "0.5,2"])  # fmt: skip
+
+
+def test_score_says_how_to_fix_rate_limited_calls(tmp_path, capsys):
+    # Since #156 the gateway answers 429 past 120 requests a minute; a gateway
+    # run on a stack with the limit on gets mostly 429s.
+    run_eval = load_script()
+    out = tmp_path / "gateway.jsonl"
+    header = {"type": "run", "dataset": "fresh", "dataset_size": 2,
+              "target": "gateway", "model": "gateway", "sample": None}  # fmt: skip
+    rows = [
+        {**item(0, "card_arrival", "card_arrival"), "format_ok": True},
+        {**item(1, "age_limit", None), "error": "HTTP429", "final": False},
+    ]
+    lines = [header] + [{"type": "item", **r} for r in rows]
+    out.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    assert run_eval.main(["score", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "1 calls got a 429 from the gateway's rate limit" in text
+    assert "APP_RATE_LIMIT_PER_MINUTE=0" in text
+
+
+class RawBackend:
+    """A backend that answers like vLLM: a scored reply with its raw output."""
+
+    def __init__(self, config):
+        self.config = config
+
+    async def generate(self, message):
+        return ScoredReply(
+            intent="card_arrival",
+            reply=CARDS["card_arrival"].reply_template.format(facts=" ".join(ARRIVAL)),
+            policy_facts=ARRIVAL,
+            label_confidence=0.9,
+            raw_completion='{"intent": "card_arrival", ...}',
+            completion_token_texts=['{"', "intent", "<|im_end|>"],
+        )
+
+
+def test_saved_completions_are_only_kept_when_asked(tmp_path):
+    run_eval = load_script()
+    config = BackendConfig(name="qwen3-1.7b", route="standard", latency_ms=0)
+    message = Message(row=0, text="When will my card arrive?", gold="card_arrival")
+    plain = asyncio.run(
+        run_eval.backend_call(RawBackend(config), LABELS, CARDS)(message)
+    )
+    assert "completion" not in plain and "completion_tokens" not in plain
+    kept = asyncio.run(
+        run_eval.backend_call(RawBackend(config), LABELS, CARDS, completions=True)(
+            message
+        )
+    )
+    assert kept["completion"] == '{"intent": "card_arrival", ...}'
+    assert kept["completion_tokens"] == ['{"', "intent", "<|im_end|>"]
+    assert kept["predicted"] == "card_arrival"
+
+
+def test_save_completion_is_part_of_the_run(tmp_path):
+    run_eval = load_script()
+    data, out = write_csv(tmp_path), tmp_path / "small.jsonl"
+    args = ["run", "--target", "small", "--mock", "--dataset-csv", str(data),
+            "--out", str(out)]  # fmt: skip
+    assert run_eval.main([*args, "--save-completion", "--limit", "1"]) == 0
+    header, items = run_eval.read_results(out)
+    assert header["completions"] is True
+    # The mock has no raw completion.
+    assert (items[0]["completion"], items[0]["completion_tokens"]) == (None, None)
+    with pytest.raises(SystemExit, match="different run"):
+        run_eval.main(args)
+    assert run_eval.main([*args, "--save-completion"]) == 0
+
+
+def test_a_file_from_before_save_completion_still_resumes(tmp_path):
+    run_eval = load_script()
+    data, out = write_csv(tmp_path), tmp_path / "small.jsonl"
+    args = ["run", "--target", "small", "--mock", "--dataset-csv", str(data),
+            "--out", str(out)]  # fmt: skip
+    assert run_eval.main([*args, "--limit", "1"]) == 0
+    lines = out.read_text().splitlines()
+    header = json.loads(lines[0])
+    del header["completions"]
+    out.write_text("\n".join([json.dumps(header), *lines[1:]]) + "\n")
+    assert run_eval.main(args) == 0
+    assert len(run_eval.read_results(out)[1]) == 3
+
+
+def test_the_gateway_target_cannot_save_completions(tmp_path):
+    run_eval = load_script()
+    with pytest.raises(SystemExit, match="small or large target"):
+        run_eval.main(["run", "--target", "gateway", "--base-url",
+                       "http://localhost:8080", "--dataset-csv",
+                       str(write_csv(tmp_path)), "--save-completion",
+                       "--out", str(tmp_path / "g.jsonl")])  # fmt: skip
+    assert not (tmp_path / "g.jsonl").exists()

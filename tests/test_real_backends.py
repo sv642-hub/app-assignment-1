@@ -12,8 +12,8 @@ from pydantic import ValidationError
 
 from app_assignment_1 import real_backends
 from app_assignment_1.api import create_app
-from app_assignment_1.backends import UNKNOWN_REPLY
 from app_assignment_1.config import Settings
+from app_assignment_1.no_match import UNKNOWN_REPLY
 from app_assignment_1.schemas import BackendReply
 from app_assignment_1.service import backend_error_code
 from app_assignment_1.vllm import (
@@ -61,12 +61,16 @@ class FakeVllm:
         self.status = 200
         self.content = reply()
         self.error: Exception | None = None
+        self.usage: dict[str, int] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.error is not None:
             raise self.error
-        body = {"choices": [{"message": {"content": self.content}}]}
+        body = {
+            "choices": [{"message": {"content": self.content}}],
+            "usage": self.usage,
+        }
         return httpx.Response(self.status, json=body)
 
 
@@ -455,3 +459,44 @@ def test_mock_mode_is_unchanged(tmp_path):
     assert body["trace"]["mocked"] is True
     assert health["mode"] == "mock"
     assert all(u["failed_by_error"] == {} for u in health["usage"])
+
+
+def test_qwen_usage_tracks_tokens_and_only_complete_costs(settings, servers, clients):
+    settings.qwen_input_price_per_million_usd = {SMALL: 2}
+    settings.qwen_output_price_per_million_usd = {SMALL: 4}
+    with TestClient(create_app(settings)) as client:
+        servers[SMALL].usage = {"prompt_tokens": 100, "completion_tokens": 25}
+        first = chat(client)
+        servers[SMALL].usage = {"prompt_tokens": 50}
+        second = chat(client)
+        small = usage(client)[SMALL]
+        assert small["input_tokens"] == 150
+        assert small["output_tokens"] == 25
+        assert small["priced_calls"] == 1
+        assert small["estimated_cost_usd"] == pytest.approx(0.0003)
+        assert usage(client)[LARGE]["estimated_cost_usd"] is None
+        metrics = client.get("/metrics").text
+        assert "gateway_qwen_estimated_cost_usd_total" in metrics
+        version = first["trace"]["prompt_version"]
+        assert version.startswith("prompt-")
+        assert second["trace"]["prompt_version"] == version
+        assert client.get("/v1/health").json()["prompt_version"] == version
+
+
+def test_prompt_edit_changes_prompt_and_settings_versions(
+    settings, clients, monkeypatch
+):
+    with TestClient(create_app(settings)) as client:
+        before = client.get("/v1/health").json()
+
+    original = real_backends.build_system_prompt
+    monkeypatch.setattr(
+        real_backends,
+        "build_system_prompt",
+        lambda labels, cards: original(labels, cards) + "\nNew instruction.",
+    )
+    with TestClient(create_app(settings)) as client:
+        after = client.get("/v1/health").json()
+
+    assert before["prompt_version"] != after["prompt_version"]
+    assert before["settings_version"] != after["settings_version"]

@@ -21,12 +21,12 @@ the current version if that one is stable, else the target stays as it was,
 since an unconfirmed release is no place to roll back to.
 """
 
-import logging
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+from loguru import logger
 from pydantic import StringConstraints, TypeAdapter
 
 from app_assignment_1.backends import Backend
@@ -41,7 +41,6 @@ from app_assignment_1.schemas import (
     ReleaseVersion,
 )
 
-logger = logging.getLogger(__name__)
 Catalog = dict[BackendName, dict[str, ReleaseVersion]]
 _CATALOG = TypeAdapter(Catalog)
 _VERSION_NAME: TypeAdapter[str] = TypeAdapter(
@@ -76,12 +75,15 @@ def load_catalog(path: Path) -> Catalog:
 
 
 class Releases:
+    """The version each model serves, the rollback target and the release events."""
+
     def __init__(
         self,
         backends: Sequence[Backend],
         catalog: Catalog,
         watch_samples: int,
     ):
+        """Start every model on the base version, with the catalog of other versions."""
         self.backends = {b.config.name: b for b in backends}
         unknown = set(catalog) - set(self.backends)
         if unknown:
@@ -116,13 +118,16 @@ class Releases:
         self.on_change: list[Callable[[ReleaseEvent], None]] = []
 
     def _next_revision(self, name: BackendName) -> int:
+        """Return the model's next release revision number."""
         self.revision[name] += 1
         return self.revision[name]
 
     def versions(self, name: BackendName) -> list[str]:
+        """List the versions a model can be deployed to, base first."""
         return [BASE_VERSION, *self.catalog.get(name, {})]
 
     def config_for(self, name: BackendName, version: str) -> BackendConfig:
+        """Return a copy of the model's config for a version."""
         base = self.base[name]
         if version == BASE_VERSION:
             return base.model_copy(deep=True)
@@ -165,6 +170,7 @@ class Releases:
     def plan_rollback(
         self, name: BackendName, reason: str, actor: ReleaseActor
     ) -> ReleaseEvent:
+        """Build the event that returns a model to its rollback target."""
         current = self.state[name]
         if current.rollback_target is None:
             raise NoRollbackTarget(name)
@@ -189,7 +195,7 @@ class Releases:
             return None
         self.apply(event)
         self.unsaved.append(event)
-        logger.info("Controller rolled %s back to %s", name, event.version)
+        logger.info("Controller rolled {} back to {}", name, event.version)
         return event.version
 
     def confirm(self, name: BackendName) -> None:
@@ -236,6 +242,7 @@ class Releases:
         )
 
     def watched(self, name: BackendName, samples: int) -> None:
+        """Record how many samples of the current release have been watched."""
         self.state[name].watched_samples = samples
 
     def apply(self, event: ReleaseEvent, restoring: bool = False) -> None:
@@ -279,7 +286,7 @@ class Releases:
             )
             if not known:
                 logger.warning(
-                    "Saved release %s of %s is not in the catalog; serving %s",
+                    "Saved release {} of {} is not in the catalog; serving {}",
                     event.version,
                     event.backend,
                     BASE_VERSION,
@@ -288,4 +295,5 @@ class Releases:
             self.apply(event, restoring=True)
 
     def stats(self) -> list[ModelRelease]:
+        """Return each model's release state for `/v1/health`."""
         return [self.state[name].model_copy() for name in self.backends]
