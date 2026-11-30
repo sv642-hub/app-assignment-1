@@ -273,6 +273,7 @@ def create_app(
                 cooldown_seconds=breaker.cooldown,
             ),
             settings_version=gateway.settings_version,
+            prompt_version=gateway.prompt_version,
             semantic=gateway.semantic.stats(),
             semantic_rules=gateway.semantic.rules,
             jev_usage=gateway.jev_usage(),
