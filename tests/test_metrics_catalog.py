@@ -139,6 +139,26 @@ def test_a_malformed_catalog_is_refused(tmp_path):
             load_catalog(path)
 
 
+def test_metrics_that_insert_each_other_are_refused(tmp_path):
+    good = yaml.safe_load((ROOT / "config/metrics.yaml").read_text())
+    cases = {
+        "itself": {"escalation_rate": "<<escalation_rate>> + 1"},
+        "two in a loop": {
+            "escalation_rate": "<<large_model_share>>",
+            "large_model_share": "<<escalation_rate>>",
+        },
+    }
+    for label, promqls in cases.items():
+        data = yaml.safe_load(yaml.safe_dump(good))
+        for name, promql in promqls.items():
+            data["metrics"][name]["promql"] = promql
+        path = tmp_path / "metrics.yaml"
+        path.write_text(yaml.safe_dump(data))
+        with pytest.raises(ValueError, match="insert each other"):
+            load_catalog(path)
+        assert label
+
+
 def test_rendering_fills_every_placeholder_and_checks_the_model():
     assert "$" not in " ".join(text for _, text in renders())
     assert 'le="2.0"' in CATALOG.render(

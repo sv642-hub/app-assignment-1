@@ -68,8 +68,8 @@ targets:
     status: goal
     meaning: >-
       Seconds from a model's fault starting to the controller disabling it. The
-      estimated real-Qwen hang time is 186 s (5 requests at about 31 s each,
-      not a measured run), so a hung model would miss it.
+      real-Qwen hang time before the timeout change was 186 s (6 requests at about
+      31 s each, measured on 26 Nov), so a hung model would miss it.
 
 metrics:
   chat_unavailable_ratio:

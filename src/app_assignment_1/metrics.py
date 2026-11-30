@@ -422,7 +422,10 @@ class _GatewayStateCollector(Collector):
             check_cost.add_metric([mocked], check.estimated_cost_usd)
             yield check_cost
 
-        # Only models with data get a value: an empty window is not 0%.
+        # The rate and coverage gauges only have a value for a model with data:
+        # an empty window is not 0%. The above-baseline flag is different: it
+        # is served for every model, and is 0 when the status is collecting,
+        # no_baseline or normal (not only when the rate is under the baseline).
         disagreement = GaugeMetricFamily(
             "gateway_semantic_disagreement_rate",
             "Share of scored replies in the semantic window whose intent differs "
