@@ -122,10 +122,10 @@ You should see `"mode":"real"`. If every chat answers 503, the GPU instance is s
 
 ## 2. Deploy
 
-**PENDING: `scripts/deploy.sh`.** The deploy script pulls a released image from the GitHub Container Registry, records its digest, starts it, checks it and writes a line to the deploy log. When it merges, a deploy is:
+**PENDING: `deploy/deploy.sh` (PR #154; its own runbook is `docs/RUNBOOK_DEPLOY.md`).** The deploy script takes a backup (`--label pre-deploy`), pulls the released images from the GitHub Container Registry, records their digests, starts them, checks them (`/v1/ready` and the golden set) and writes a line to the deploy log. If a check fails it deploys the previous version again. When it merges, a deploy is:
 
 ```bash
-# PENDING: scripts/deploy.sh <version>      e.g. scripts/deploy.sh 0.3.0
+# PENDING: deploy/deploy.sh <version>      e.g. deploy/deploy.sh v0.3.0
 # Expected: a line in the deploy log with the version, the image digest and "ok".
 ```
 
@@ -173,10 +173,11 @@ You should see `"status":"ok"` and every service healthy. Chat once from the bro
 
 ## 3. Rollback
 
-**PENDING: `scripts/deploy.sh`.** Rolling back is the same script with an older version:
+**PENDING: `deploy/deploy.sh`.** Rolling back is the same script with an older version, or `previous`:
 
 ```bash
-# PENDING: scripts/deploy.sh <previous-version>      e.g. scripts/deploy.sh 0.2.0
+# PENDING: deploy/deploy.sh <previous-version>      e.g. deploy/deploy.sh v0.2.0
+# PENDING: deploy/deploy.sh previous
 ```
 
 Until then, roll back to the commit you noted in step 2 of the deploy.
@@ -206,7 +207,7 @@ You should see the model's release returned as JSON. Without `APP_OPERATOR_TOKEN
 
 The database holds the request history, controller interventions, release events and monitor samples. It does not hold customer messages; those are never stored. The Jev key, the vLLM key and the passwords are in the `env/` files, which are not in the database; see [What a backup does not cover](#what-a-backup-does-not-cover).
 
-**PENDING: `scripts/backup.sh`.** When it merges, a backup is one command and prints the file it wrote. Until then:
+**PENDING: `deploy/backup.sh` (PR #154).** When it merges, a backup is `deploy/backup.sh`: it writes `~/backups/gateway-<time>.dump` (mode 600), checks the whole file reads back, prints the path, copies it to `BACKUP_REMOTE` when set and prunes old copies. `deploy/restore.sh --verify FILE` then proves the dump restores into a scratch database. Until then:
 
 ```bash
 mkdir -p ~/backups && chmod 700 ~/backups
@@ -245,7 +246,7 @@ scp exouser@<instance-address>:backups/gateway-<timestamp>.dump .
 
 Restore a dump into a stopped-gateway database, then start the gateway. **NOT YET RUN on the instance.** The commands below were run on a disposable Postgres 16 database on 2026-11-30, including a restore that fails partway (see the result under step 3); a restore on the instance has not been tested, and its result goes in the table at the end.
 
-**PENDING: `deploy/restore.sh FILE --yes`.** When it merges, it does all of the steps below and puts the safety dump back if the gateway does not come up. Until then:
+**PENDING: `deploy/restore.sh FILE --yes` (PR #154).** When it merges, it does all of the steps below (the whole-archive check, the safety backup labelled `pre-restore`, one transaction) and puts the safety backup back if the gateway does not come up. It refuses to run without `--yes`. Until then:
 
 **1. Check the file is a whole archive, before anything is stopped.** `pg_restore -l` is not enough: it reads only the table of contents, and a file cut off in the middle of the data passes it. Reading all of the file does not:
 
