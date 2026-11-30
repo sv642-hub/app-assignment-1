@@ -38,6 +38,7 @@ class CanaryGuard:
     can be stopped without touching the version stable traffic uses."""
 
     def __init__(self, window: int, min_samples: int, threshold: float):
+        """Use the monitor's window size, minimum samples and threshold."""
         self.window = window
         self.min_samples = min_samples
         self.threshold = threshold
@@ -46,6 +47,7 @@ class CanaryGuard:
         self.tripped = False
 
     def reset(self) -> None:
+        """Forget every outcome: a new or changed canary starts afresh."""
         self.version = None
         self.outcomes.clear()
         self.tripped = False
