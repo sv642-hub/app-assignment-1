@@ -744,6 +744,8 @@ Targets:
 | `gateway` | The whole system through `POST /v1/chat`: routing, fallbacks and format checks. Only a stack you run yourself; it refuses other hosts unless `--allow-remote` |
 | `oracle` | Worked out from the small and large results, with no calls: the large model only where it is right and the small model is wrong. The best any router over these two models could do |
 
+**The gateway target and the rate limit.** Since #156, `/v1/chat` allows each client 120 requests a minute (a burst of 30), and the runner counts as one client. So on a stack with the default settings, most of a gateway run gets a 429 and has to be sent again. On the stack you run it against, put `APP_RATE_LIMIT_PER_MINUTE=0` in `env/.env` and start it again; `score` says so when a run hit the limit. Never change it on the deployment testers use.
+
 On the real models, from the CPU instance (the GPU servers accept no other host):
 
 ```bash
