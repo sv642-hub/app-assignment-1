@@ -315,15 +315,8 @@ async def run_experiment(
             if replies is None:
                 routers[order].questions = questions_for(labels, order)
 
-        with out.open("ab+") as raw:
-            raw.seek(0, 2)
-            if raw.tell():
-                raw.seek(-1, 2)
-                needs_newline = raw.read(1) != b"\n"
-            else:
-                needs_newline = False
         with out.open("a") as handle:
-            if needs_newline:
+            if lacks_final_newline(out):
                 handle.write("\n")
 
             async def one(example: Example, order: str, repeat: int) -> None:
@@ -399,6 +392,28 @@ def customer_reply(
     return card.reply_template.format(facts=" ".join(facts))
 
 
+def lacks_final_newline(path: Path) -> bool:
+    """True if the file has content and its last byte is not a newline, so the
+    next record written would be glued onto the last one."""
+    with path.open("rb") as raw:
+        raw.seek(0, 2)
+        if not raw.tell():
+            return False
+        raw.seek(-1, 2)
+        return raw.read(1) != b"\n"
+
+
+def check_replies_split(replies_meta: Record) -> None:
+    """Reply mode joins replies to messages by `source_row`, so the replies must
+    come from the split in use. Raises before any call is sent."""
+    current = hashlib.sha256(SPLIT_PATH.read_bytes()).hexdigest()
+    if replies_meta.get("split_sha256") != current:
+        raise ValueError(
+            "the replies file was made from another split (or has no "
+            "split_sha256); make it again with generate-replies"
+        )
+
+
 def read_replies(path: Path) -> tuple[Record, dict[int, str]]:
     """The replies file: its settings line and the reply for each row."""
     first, *rest = read_records(path)
@@ -433,6 +448,8 @@ async def generate_replies(
     semaphore = asyncio.Semaphore(concurrency)
     saved_count = failed = 0
     with out.open("a") as handle:
+        if lacks_final_newline(out):
+            handle.write("\n")
 
         async def one(example: Example) -> None:
             nonlocal saved_count, failed
@@ -733,6 +750,7 @@ def main() -> None:
     if args.mode == "reply":
         try:
             replies_meta, replies = read_replies(args.replies)
+            check_replies_split(replies_meta)
         except (OSError, ValueError, KeyError) as error:
             sys.exit(f"Cannot read {args.replies}: {error}")
         examples = [e for e in examples if e.source_row in replies]

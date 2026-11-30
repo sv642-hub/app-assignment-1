@@ -399,3 +399,61 @@ def test_the_cli_generates_replies_and_reply_mode_needs_a_replies_file(
     )
     with pytest.raises(SystemExit, match="--replies"):
         script.main()
+
+
+def test_resuming_after_a_final_record_without_a_newline_keeps_the_file_valid(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "replies.jsonl"
+    generate(out, mock_backend())
+    out.write_text(out.read_text().rstrip("\n"))
+    # Drop the last saved reply so the rerun has one record to add.
+    lines = out.read_text().split("\n")
+    last_row = json.loads(lines[-1])["row"]
+    out.write_text(
+        "\n".join(lines[:-1])
+        + "\n"
+        + json.dumps({"row": 99, "model": "m", "valid": True, "reply": "x"})
+    )
+    assert not out.read_text().endswith("\n")
+
+    assert generate(out, mock_backend()) == (1, 0)
+
+    meta, replies = script.read_replies(out)
+    assert meta == {"model": "m"}
+    assert set(replies) >= {99, last_row}
+
+
+def test_reply_mode_refuses_replies_from_another_split_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = tmp_path / "replies.jsonl"
+    args = [
+        "generate-replies", "--out", str(replies), "--target", "small",
+        "--mock", "--per-intent", "1",
+    ]  # fmt: skip
+    monkeypatch.setattr("sys.argv", ["x", *args])
+    script.main()
+
+    def run_reply(out: Path) -> None:
+        monkeypatch.setattr(
+            "sys.argv",
+            ["x", "run", "--mode", "reply", "--replies", str(replies),
+             "--out", str(out), "--max-calls", "5"],
+        )  # fmt: skip
+        script.main()
+
+    # The right split is accepted by the check (it gets as far as needing a key
+    # or a server), a stale or missing hash is refused with nothing written.
+    for bad in ("0" * 64, None):
+        lines = replies.read_text().split("\n")
+        meta = json.loads(lines[0])
+        meta["meta"].pop("split_sha256", None)
+        if bad:
+            meta["meta"]["split_sha256"] = bad
+        lines[0] = json.dumps(meta)
+        replies.write_text("\n".join(lines))
+        out = tmp_path / f"out-{bad is None}.jsonl"
+        with pytest.raises(SystemExit, match="another split"):
+            run_reply(out)
+        assert not out.exists()
