@@ -1,9 +1,10 @@
-"""Offline evaluation: datasets, scoring and the oracle router.
+"""Offline evaluation: datasets, scoring, the oracle router and escalation.
 
 The runner (scripts/run_eval.py) sends each message to one target and writes a
 JSONL file of results. This module holds the parts that need no network or
-model: loading datasets, scoring a results file and combining the small and
-large results into the oracle router.
+model: loading datasets, scoring a results file, combining the small and
+large results into the oracle router, and replaying the gateway's
+low-confidence escalation over them at any threshold.
 
 Results never contain message text. Each item is keyed by the dataset and the
 message's 0-based row in it, so the text can be looked up again from the
@@ -330,6 +331,23 @@ def confusions(
     return [(gold, answer, n) for (gold, answer), n in pairs.most_common(top)]
 
 
+def _pairs(
+    small: Iterable[dict[str, Any]], large: Iterable[dict[str, Any]]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Each small result with the large result for the same row. Both inputs
+    must cover the same rows."""
+    by_row = {item["row"]: item for item in large}
+    pairs = []
+    for item in small:
+        other = by_row.pop(item["row"], None)
+        if other is None or other["gold"] != item["gold"]:
+            raise ValueError(f"Row {item['row']} differs between the two results")
+        pairs.append((item, other))
+    if by_row:
+        raise ValueError(f"{len(by_row)} rows are only in the large results")
+    return pairs
+
+
 def oracle(
     small: Iterable[dict[str, Any]], large: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -339,15 +357,85 @@ def oracle(
     router over these two models, and its large share is the least use of the
     large model that reaches it. It makes no calls of its own. Both inputs must
     cover the same rows."""
-    by_row = {item["row"]: item for item in large}
     combined = []
-    for item in small:
-        other = by_row.pop(item["row"], None)
-        if other is None or other["gold"] != item["gold"]:
-            raise ValueError(f"Row {item['row']} differs between the two results")
+    for item, other in _pairs(small, large):
         helps = item["predicted"] != item["gold"] and other["predicted"] == item["gold"]
         pick = other if helps else item
         combined.append({**pick, "row": item["row"]})
-    if by_row:
-        raise ValueError(f"{len(by_row)} rows are only in the large results")
     return combined
+
+
+def would_escalate(item: dict[str, Any], threshold: float) -> bool:
+    """The gateway's escalation test (Gateway in service.py) on a small-model
+    result: the call answered, the reply passed the format check, and the
+    intent's token confidence is below the threshold. A reply with no score
+    never escalates, as in the gateway."""
+    confidence = item.get("confidence")
+    return (
+        item.get("error") is None
+        and item.get("format_ok") is True
+        and confidence is not None
+        and confidence < threshold
+    )
+
+
+def escalate(
+    small: Iterable[dict[str, Any]],
+    large: Iterable[dict[str, Any]],
+    threshold: float,
+) -> list[dict[str, Any]]:
+    """Replay the gateway's low-confidence escalation over a small and a large
+    run of the same rows, with no calls. Where the small reply would escalate,
+    the large reply is used if its call answered and it passed the format
+    check; otherwise the customer keeps the small reply, as in the gateway.
+
+    It assumes the large model is usable and has time left, which a live
+    request may not have (`large_unusable` and `no_time` in the gateway's
+    escalation metric). A failed small call stays a failure here: the gateway
+    would try the large model for it, but as a fallback, not an escalation, so
+    it is the same at every threshold."""
+    combined = []
+    for item, other in _pairs(small, large):
+        usable = other.get("error") is None and other.get("format_ok") is True
+        if would_escalate(item, threshold) and usable:
+            combined.append({**other, "row": item["row"], "escalated": True})
+        else:
+            combined.append({**item, "escalated": False})
+    return combined
+
+
+def escalation_sweep(
+    small: Sequence[dict[str, Any]],
+    large: Sequence[dict[str, Any]],
+    thresholds: Iterable[float],
+    labels: LabelSet,
+) -> list[dict[str, Any]]:
+    """Accuracy, macro F1 and the large model's share of the messages at each
+    threshold. `gained` counts escalated messages the small model got wrong
+    and the large one right; `lost` the reverse."""
+    rows = []
+    for threshold in thresholds:
+        combined = escalate(small, large, threshold)
+        by_row = {item["row"]: item for item in small}
+        escalated = [c for c in combined if c["escalated"]]
+        gained = sum(
+            by_row[c["row"]]["predicted"] != c["gold"] and c["predicted"] == c["gold"]
+            for c in escalated
+        )
+        lost = sum(
+            by_row[c["row"]]["predicted"] == c["gold"] and c["predicted"] != c["gold"]
+            for c in escalated
+        )
+        result = score(combined, labels)
+        rows.append(
+            {
+                "threshold": threshold,
+                "accuracy": result["accuracy"],
+                "macro_f1": result["macro_f1"],
+                "escalated": len(escalated),
+                "large_share": len(escalated) / len(combined) if combined else None,
+                "gained": gained,
+                "lost": lost,
+            }
+        )
+    return rows

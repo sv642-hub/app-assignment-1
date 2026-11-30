@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 from pydantic import TypeAdapter, ValidationError
 
-from app_assignment_1.backends import UNKNOWN_REPLY, Backend, MockBackend
+from app_assignment_1.backends import Backend, MockBackend
 from app_assignment_1.breaker import CircuitBreaker
 from app_assignment_1.config import Settings, settings_version
 from app_assignment_1.intents import load_intents
@@ -21,6 +21,7 @@ from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.logs import add_tokens
 from app_assignment_1.metrics import GatewayMetrics
 from app_assignment_1.monitor import RESTORE_ACTIONS, SEMANTIC_REASON, Controller
+from app_assignment_1.no_match import no_match_reply
 from app_assignment_1.records import JevAssessment, ReplyCheck, check_call
 from app_assignment_1.releases import Releases, load_catalog
 from app_assignment_1.router import (
@@ -1144,6 +1145,12 @@ class Gateway:
                 )
                 or action
             )
+            if action is None:
+                for other in self.backends:
+                    if other is not backend:
+                        action = (
+                            self.controller.swap_out(name, other.config.name) or action
+                        )
             self._finish_release_watch(backend)
             return None, action, False, generation
         usage.completed_calls += 1
@@ -1172,7 +1179,9 @@ class Gateway:
             return
         self.controller.finish_call(name)
 
-    def _shape(self, backend: Backend, generated: BackendReply) -> "_Shaped":
+    def _shape(
+        self, backend: Backend, generated: BackendReply, message: str
+    ) -> "_Shaped":
         """Check a generated reply and build the text the customer gets."""
         intent, reply, facts = generated.intent, generated.reply, generated.policy_facts
         uncarded = (
@@ -1198,7 +1207,7 @@ class Gateway:
             # the small model did this on 304 of 3,080 messages. Counted on its
             # own, so the prompt problem stays visible.
             self.metrics.empty_unknown_filled.labels(backend.config.name).inc()
-            reply = UNKNOWN_REPLY
+            reply = no_match_reply(message)
             format_errors = []
         else:
             # The model's own text is never shown or stored: it can repeat the
@@ -1217,7 +1226,7 @@ class Gateway:
                 # No intent means no card, so there is nothing to ground facts.
                 if facts:
                     format_errors.append("unknown_policy_facts")
-                reply = UNKNOWN_REPLY
+                reply = no_match_reply(message)
             else:
                 card = self.cards[intent]
                 if not set(facts) <= set(card.facts):
@@ -1423,7 +1432,7 @@ class Gateway:
             self.metrics.chat_unavailable.inc()
             self.metrics.chat_latency.observe(perf_counter() - start)
             raise BackendUnavailable
-        shaped = self._shape(backend, generated)
+        shaped = self._shape(backend, generated, message)
         action = self._monitor(
             backend,
             generated,
@@ -1463,7 +1472,7 @@ class Gateway:
                     # Cut short by the deadline is no fault of the large model.
                     outcome = "no_time" if big_cut_short else "large_failed"
                 else:
-                    big_shaped = self._shape(large, big)
+                    big_shaped = self._shape(large, big, message)
                     action = self._monitor(
                         large,
                         big,

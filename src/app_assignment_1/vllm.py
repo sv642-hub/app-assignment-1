@@ -1,6 +1,8 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -59,16 +61,30 @@ def _retry_after(exc: Exception) -> float | None:
     return value if isinstance(value, float) else None
 
 
-def parse_retry_after(value: str | None) -> float | None:
-    """Seconds from a Retry-After header in its whole-seconds form. The HTTP
-    date form and anything unreadable give None (back off as usual)."""
+def parse_retry_after(
+    value: str | None, now: Callable[[], datetime] | None = None
+) -> float | None:
+    """Seconds to wait from a Retry-After header, in either form: whole
+    seconds, or an HTTP date (turned into a delay from the current UTC time;
+    a date already past gives 0). Anything unreadable gives None (back off as
+    usual). `now` is for tests."""
     if value is None:
         return None
+    text = value.strip()
     try:
-        seconds = float(value.strip())
+        seconds = float(text)
     except ValueError:
+        seconds = None
+    if seconds is not None:
+        return seconds if 0 <= seconds < float("inf") else None
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
         return None
-    return seconds if 0 <= seconds < float("inf") else None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    current = now() if now is not None else datetime.now(UTC)
+    return max(0.0, (when - current).total_seconds())
 
 
 def build_system_prompt(labels: LabelSet, cards: dict[str, PolicyCard]) -> str:
@@ -121,15 +137,6 @@ class VLLMBackend:
         self.system_prompt = system_prompt
         self.reply_schema = BackendReply.model_json_schema()
         self.reply_schema["properties"]["intent"]["enum"] = sorted(labels.names)
-
-    async def ping(self) -> bool:
-        """True if the vLLM server lists its models. No tokens are generated,
-        so the readiness check can call it often."""
-        try:
-            response = await self.client.get("/v1/models", timeout=2)
-        except httpx.HTTPError:
-            return False
-        return response.status_code == 200
 
     def _log_retry(self, attempt: int, exc: Exception, delay: float) -> None:
         """Say that a failed call will be repeated. Codes only, no text."""
