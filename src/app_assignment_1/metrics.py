@@ -298,6 +298,13 @@ class GatewayMetrics:
         return generate_latest(self.registry)
 
 
+def _add(first: float | None, second: float | None) -> float | None:
+    """Sum two counts where None means none were reported; None if both are."""
+    if first is None and second is None:
+        return None
+    return (first or 0) + (second or 0)
+
+
 class _GatewayStateCollector(Collector):
     """Reads usage and controller state at scrape time, so values match /v1/health."""
 
@@ -331,13 +338,20 @@ class _GatewayStateCollector(Collector):
             "Estimated Qwen cost for replies with complete usage and prices.",
             labels=["model"],
         )
-        for usage in gateway.usage.values():
-            if usage.input_tokens is not None:
-                qwen_tokens.add_metric([usage.name, "input"], usage.input_tokens)
-            if usage.output_tokens is not None:
-                qwen_tokens.add_metric([usage.name, "output"], usage.output_tokens)
-            if usage.estimated_cost_usd is not None:
-                qwen_cost.add_metric([usage.name], usage.estimated_cost_usd)
+        # Spend counts every call, so canary calls are added to the model's
+        # stable ones here, unlike the call counts above.
+        for name, usage in gateway.usage.items():
+            canary = gateway.canary_usage[name]
+            for direction, field in (
+                ("input", "input_tokens"),
+                ("output", "output_tokens"),
+            ):
+                total = _add(getattr(usage, field), getattr(canary, field))
+                if total is not None:
+                    qwen_tokens.add_metric([usage.name, direction], total)
+            spend = _add(usage.estimated_cost_usd, canary.estimated_cost_usd)
+            if spend is not None:
+                qwen_cost.add_metric([usage.name], spend)
         yield from (qwen_tokens, qwen_cost)
 
         # Every code for every model, so a rate query sees zeros, not gaps.

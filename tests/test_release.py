@@ -414,6 +414,44 @@ def test_a_canary_that_cannot_be_saved_is_not_started(tmp_path):
         assert chat(client).json()["trace"]["canary"] is False
 
 
+def test_canary_calls_are_counted_apart_from_stable_usage(client):
+    canary(client, "v2-good", 100)
+    for _ in range(3):
+        assert chat(client).json()["trace"]["canary"] is True
+    gateway = client.app.state.gateway
+    assert gateway.canary_usage[SMALL].completed_calls == 3
+    assert gateway.usage[SMALL].attempted_calls == 0
+    assert {u["name"]: u for u in health(client)["usage"]}[SMALL][
+        "completed_calls"
+    ] == 0
+
+
+def test_qwen_spend_metrics_add_canary_calls(client):
+    """Canary calls are real spend: the token and cost series add them to the
+    model's stable calls, while /v1/health's usage stays stable only."""
+    gateway = client.app.state.gateway
+    stable, canary_calls = gateway.usage[SMALL], gateway.canary_usage[SMALL]
+    stable.input_tokens, stable.output_tokens = 100, 20
+    stable.estimated_cost_usd = 0.5
+    canary_calls.input_tokens, canary_calls.output_tokens = 40, None
+    canary_calls.estimated_cost_usd = 0.25
+    # The large model's only tokens came from a canary.
+    gateway.canary_usage[LARGE].output_tokens = 7
+    text = client.get("/metrics").text
+    assert (
+        'gateway_qwen_tokens_total{direction="input",model="qwen3-1.7b"} 140.0' in text
+    )
+    assert (
+        'gateway_qwen_tokens_total{direction="output",model="qwen3-1.7b"} 20.0' in text
+    )
+    assert 'gateway_qwen_estimated_cost_usd_total{model="qwen3-1.7b"} 0.75' in text
+    assert 'gateway_qwen_tokens_total{direction="output",model="qwen3-4b"} 7.0' in text
+    assert 'direction="input",model="qwen3-4b"' not in text
+    assert 'gateway_qwen_estimated_cost_usd_total{model="qwen3-4b"}' not in text
+    small = {u["name"]: u for u in health(client)["usage"]}[SMALL]
+    assert (small["input_tokens"], small["estimated_cost_usd"]) == (100, 0.5)
+
+
 def test_metrics_compare_versions_per_model(client):
     canary(client, "v2-good", 100)
     chat(client)

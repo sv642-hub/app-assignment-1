@@ -299,6 +299,15 @@ class Gateway:
             )
             for b in self.backends
         }
+        # Canary calls, counted apart so /v1/health's usage stays stable
+        # traffic. The Qwen token and cost metrics add both: a canary's calls
+        # are real spend.
+        self.canary_usage = {
+            b.config.name: ModelUsage(
+                name=b.config.name, attempted_calls=0, completed_calls=0, failed_calls=0
+            )
+            for b in self.backends
+        }
         self.controller = Controller(
             (b.config.name for b in self.backends), settings, clock
         )
@@ -1186,15 +1195,12 @@ class Gateway:
         model's failure, not the deadline's.
 
         `canary`: the version, when the call goes to the model's canary. A
-        canary call is not counted in the usage /v1/health reports, which
-        describes stable traffic, nor by the controller (see _canary_outcome)."""
+        canary call is counted in `canary_usage`, not in the usage /v1/health
+        reports, which describes stable traffic, and not by the controller
+        (see _canary_outcome)."""
         name = backend.config.name
         generation = self.releases.generation[name]
-        usage = (
-            ModelUsage(name=name, attempted_calls=0, completed_calls=0, failed_calls=0)
-            if canary is not None
-            else self.usage[name]
-        )
+        usage = self.canary_usage[name] if canary is not None else self.usage[name]
         usage.attempted_calls += 1
         limit = min(budget, self.attempt_timeout) if capped else budget
         deadline_bound = limit >= budget

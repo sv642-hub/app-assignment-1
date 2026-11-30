@@ -13,7 +13,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 - Escalation to Qwen3-4B when the small model's intent confidence is low, off by default (#134).
 - Real vLLM backends for Qwen3-1.7B and Qwen3-4B, with typed failures (#117).
 - Per-model releases, rollback, and automatic rollback of a bad release (#107).
-- Canary releases: a share of one model's requests goes to another of its versions; a failing canary stops itself and never disables the stable model (#84).
+- Canary releases: a share of one model's requests goes to another of its versions; a failing canary stops itself and never disables the stable model (#84). The Health and Deployments screens show each model's canary, and the Qwen token and cost metrics include canary calls.
 - Operator routes and fault-injection routes for the chaos scenarios (#95, #115, #119).
 - Prometheus alert rules, a metrics catalog and a monitoring runbook (#101, #102, #145).
 - Controller and monitor state restored from Postgres at startup (#100).

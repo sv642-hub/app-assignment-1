@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.jsx";
 import DeploymentsView from "./components/DeploymentsView.jsx";
-import { fakeGateway, healthyHealth } from "./test/fixtures.js";
+import { canaryHealth, fakeGateway, healthyHealth } from "./test/fixtures.js";
 
 const release = { name: "qwen3-1.7b", version: "base", versions: ["base", "v2"], status: "stable", rollback_target: null };
 const health = { ...healthyHealth, mode: "mock", releases: [release] };
@@ -55,4 +55,13 @@ it("keeps public HTTP and real Qwen read-only and hides stale releases on error"
   view.rerender(<DeploymentsView health={health} error="Connection failed" />);
   expect(screen.getByRole("alert")).toHaveTextContent("Connection failed");
   expect(screen.queryByRole("table")).toBeNull();
+});
+
+it("shows a running canary without calling it a rollback", () => {
+  vi.stubGlobal("isSecureContext", false);
+  render(<DeploymentsView health={{ ...canaryHealth, mode: "mock" }} />);
+  expect(screen.getByRole("table", { name: "Releases" })).toHaveTextContent("v2-faster on 10%");
+  const history = screen.getByRole("table", { name: "Release history" });
+  expect(history).toHaveTextContent("canary v2-faster on 10% of requests");
+  expect(history).not.toHaveTextContent("rolled back");
 });

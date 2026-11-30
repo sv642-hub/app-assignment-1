@@ -14,6 +14,7 @@ import {
   lostCardReply,
   outageHealth,
   rolledBackHealth,
+  canaryHealth,
   semanticActionHealth,
 } from "./test/fixtures.js";
 
@@ -349,6 +350,27 @@ describe("Releases", () => {
     expect(rows[1]).toHaveTextContent("controller");
     await openTab(user, "Interventions");
     expect(screen.getByRole("table", { name: "Interventions" })).toHaveTextContent("rolled back");
+  });
+
+  it("shows a running canary and names canary changes in the history", async () => {
+    const user = renderWith(fakeGateway({ health: canaryHealth }));
+    await user.click(screen.getByRole("button", { name: "Health" }));
+    await openTab(user, "Releases");
+
+    const table = screen.getByRole("table", { name: "Releases" });
+    const small = within(table).getByText("qwen3-1.7b").closest("tr");
+    expect(small).toHaveTextContent("v2-faster on 10%");
+    const large = within(table).getByText("qwen3-4b").closest("tr");
+    expect(large).not.toHaveTextContent("%");
+
+    const history = screen.getByRole("table", { name: "Release history" });
+    const rows = within(history).getAllByRole("row");
+    // Newest first. A canary never reads as a rollback of the model.
+    expect(rows[1]).toHaveTextContent("canary v2-faster on 10% of requests");
+    expect(rows[2]).toHaveTextContent("canary stopped");
+    expect(rows[2]).toHaveTextContent("controller");
+    expect(rows[3]).toHaveTextContent("canary v2-bad-format on 20% of requests");
+    expect(history).not.toHaveTextContent("rolled back");
   });
 
   it("hides the card for a gateway without releases", async () => {
