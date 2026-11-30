@@ -37,6 +37,29 @@ class ScoredReply(BackendReply):
     completion_token_texts: list[str] | None = None
 
 
+def intent_value_span(content: str) -> tuple[int, int] | None:
+    """Return the character bounds of an unambiguous JSON intent value."""
+    matches = _INTENT_VALUE.findall(content)
+    if len(matches) != 1:
+        # None, or the key twice: the gateway keeps the last one, so the first
+        # one's tokens would score a label it drops.
+        return None
+    match = _INTENT_VALUE.search(content)
+    assert match is not None
+    start = match.end()
+    try:
+        # Find where the JSON string ends, escapes included; start - 1 is the
+        # opening quote.
+        _, end = json.JSONDecoder().raw_decode(content, start - 1)
+    except ValueError:
+        return None
+    # `end` is just past the closing quote; the value itself ends one before.
+    end -= 1
+    if end <= start:
+        return None
+    return start, end
+
+
 def label_confidence(content: str, tokens: Sequence[Any]) -> float | None:
     """Joint probability of the tokens that spell the intent value.
 
@@ -78,24 +101,10 @@ def label_confidence(content: str, tokens: Sequence[Any]) -> float | None:
         if length != len(content):
             return None
         texts, logprobs = texts[:keep], logprobs[:keep]
-    matches = _INTENT_VALUE.findall(content)
-    if len(matches) != 1:
-        # None, or the key twice: the gateway keeps the last one, so the first
-        # one's tokens would score a label it drops.
+    span = intent_value_span(content)
+    if span is None:
         return None
-    match = _INTENT_VALUE.search(content)
-    assert match is not None
-    start = match.end()
-    try:
-        # Find where the JSON string ends, escapes included; start - 1 is the
-        # opening quote.
-        _, end = json.JSONDecoder().raw_decode(content, start - 1)
-    except ValueError:
-        return None
-    # `end` is just past the closing quote; the value itself ends one before.
-    end -= 1
-    if end <= start:
-        return None
+    start, end = span
     total = 0.0
     offset = 0
     counted = False
