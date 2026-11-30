@@ -207,7 +207,7 @@ components:
     items:
       - built: Skeleton and gate check
       - built: "Escalation to 4B on token confidence, off by default"
-      - built: ModelLens extractor, not yet run
+      - built: Extractor and gate script, not yet run
       - todo: Load Qwen3-1.7B outside vLLM; real activations
       - todo: Gate run a week after the GPU host and dev split
 

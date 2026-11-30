@@ -9,6 +9,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 
 ### Added
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
+- `scripts/probe_gate.py`: reads Qwen3-1.7B activations at the intent label and the reply's end, picks the layer on train by cross-validation, and runs the probe gate on dev. Not run on the real model yet.
 - Optional second Jev call that checks each reply, off by default (#133).
 - Escalation to Qwen3-4B when the small model's intent confidence is low, off by default (#134).
 - Real vLLM backends for Qwen3-1.7B and Qwen3-4B, with typed failures (#117).

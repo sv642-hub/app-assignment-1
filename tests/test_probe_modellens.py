@@ -61,6 +61,9 @@ class FakeTokenizer:
         assert add_special_tokens is False
         return {"input_ids": list(text)}
 
+    def decode(self, ids):
+        return "".join(ids)
+
 
 def fake_batch(ids):
     return FakeTokens("".join(ids))
@@ -71,6 +74,11 @@ class FakeActivation:
 
     def __init__(self, rows):
         self.rows = rows
+
+    def __getitem__(self, index):
+        batch, position = index
+        assert batch == 0
+        return FakeVector(self.rows[position])
 
 
 def fake_pool(activation, pooling):
@@ -387,3 +395,91 @@ def test_from_pretrained_uses_the_gateway_defaults(monkeypatch):
 
     no_system = ModelLensExtractor.from_pretrained(layer=3, system_prompt="")
     assert no_system.system_prompt is None
+
+
+class WordTokenizer(FakeTokenizer):
+    """Tokens of up to three characters, so a token can span the label's end."""
+
+    def __call__(self, text, add_special_tokens):
+        assert add_special_tokens is False
+        return {"input_ids": [text[i : i + 3] for i in range(0, len(text), 3)]}
+
+
+def positions_extractor(tokenizer=None, layers=28):
+    return ModelLensExtractor(
+        FakeLens(layers),
+        tokenizer or FakeTokenizer("t"),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        system_prompt="rules",
+    )
+
+
+def test_label_index_is_the_last_token_of_the_intent_value():
+    extractor = positions_extractor()
+    reply = '{"intent": "card_arrival", "reply": ""}'
+    index = extractor.label_token_index(reply)
+    # One token per character: the last is the "l" of "card_arrival".
+    assert reply[index] == "l"
+    assert reply[: index + 1].endswith('"card_arrival')
+
+
+def test_label_index_takes_the_token_that_ends_past_the_value():
+    extractor = positions_extractor(WordTokenizer("t"))
+    reply = '{"intent": "x", "r": 1}'
+    # Tokens: '{"i' 'nte' 'nt"' ': "' 'x",' ...; "x" ends inside the fifth.
+    assert extractor.label_token_index(reply) == 4
+
+
+@pytest.mark.parametrize("reply", ["{}", '{"intent": ""}', "not json"])
+def test_label_index_is_none_without_an_intent_value(reply):
+    assert positions_extractor().label_token_index(reply) is None
+
+
+def test_extract_positions_reads_both_positions_in_one_pass():
+    lens = FakeLens()
+    extractor = ModelLensExtractor(
+        lens,
+        FakeTokenizer("t"),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        system_prompt="rules",
+    )
+    reply = '{"intent": "ab", "reply": ""}'
+    vectors = extractor.extract_positions("q", reply, [4, 8])
+    assert set(vectors) == {("last", 4), ("label", 4), ("last", 8), ("label", 8)}
+    assert lens.attached == ["model.layers.4", "model.layers.8"]
+    # The fake lens gives each character its code: "last" is the closing "}",
+    # "label" the "b" that ends the intent value.
+    assert vectors["last", 4] == [float(ord("}")), 1.0]
+    assert vectors["label", 8] == [float(ord("b")), 1.0]
+    # The same text `extract` reads, so `last` matches it.
+    assert vectors["last", 4] == extractor.extract("q", reply)
+
+
+def test_extract_positions_skips_label_without_an_intent_value():
+    vectors = positions_extractor().extract_positions("q", "{}", [3])
+    assert set(vectors) == {("last", 3)}
+
+
+def test_extract_positions_rejects_an_unknown_layer():
+    with pytest.raises(ValueError, match="model.layers.9"):
+        positions_extractor(layers=5).extract_positions("q", "{}", [1, 9])
+
+
+def test_extract_positions_rejects_non_finite_activations():
+    def nan_pool(activation, pooling):
+        return [FakeVector([float("nan")])]
+
+    extractor = ModelLensExtractor(
+        FakeLens(), FakeTokenizer(), 0, pool=nan_pool, to_batch=fake_batch
+    )
+    with pytest.raises(ValueError, match="finite"):
+        extractor.extract_positions("q", '{"intent": "a"}', [0])
+
+
+def test_reply_token_texts_decode_each_token():
+    extractor = positions_extractor(WordTokenizer("t"))
+    assert extractor.reply_token_texts('{"a": 1}') == ['{"a', '": ', "1}"]

@@ -20,7 +20,8 @@ test suite never load them. Nothing here runs in the gateway.
 
 import importlib
 import math
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, get_args
 
 from pydantic import TypeAdapter
@@ -50,6 +51,15 @@ MISSING_EXTRA = (
     "ModelLensExtractor needs the probe extra: "
     "uv sync --extra probe (see docs/PROBE.md)."
 )
+
+# The reply's intent value in the JSON the model generated. The reply schema
+# (vllm.py) always has a string `intent`; a value never contains a raw quote.
+INTENT_VALUE = re.compile(r'"intent"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+# Where `extract_positions` reads a layer: `last` is the reply's final token
+# (pooled by ModelLens, as `extract` does), `label` the last token of the
+# intent value, the primary position proposed in docs/PROBE.md.
+POSITIONS = ("last", "label")
 
 
 class ModelLensExtractor:
@@ -185,9 +195,76 @@ class ModelLensExtractor:
         pool = self.pool or _modellens_pool()
         # Batch of one: [1, tokens, hidden] pools to [1, hidden].
         vector: list[float] = pool(activation, self.pooling)[0].tolist()
-        if not all(math.isfinite(value) for value in vector):
-            raise ValueError("Activations must be finite numbers.")
-        return vector
+        return _finite(vector)
+
+    def reply_token_ids(self, reply: str) -> list[int]:
+        """The reply's token IDs, encoded as `token_ids` encodes it."""
+        ids: list[int] = self.tokenizer(reply, add_special_tokens=False)["input_ids"]
+        return ids
+
+    def reply_token_texts(self, reply: str) -> list[str]:
+        """The text of each reply token, to compare with the tokens vLLM
+        generated (`completion_tokens` from `run_eval.py --save-completion`,
+        without its final `<|im_end|>`)."""
+        return [self.tokenizer.decode([i]) for i in self.reply_token_ids(reply)]
+
+    def label_token_index(self, reply: str) -> int | None:
+        """Index, among the reply's tokens, of the last token of the intent
+        value, or None when the reply has no intent value.
+
+        Each token's end is found by decoding the tokens up to it, so this
+        needs no offset mapping from the tokenizer.
+        """
+        match = INTENT_VALUE.search(reply)
+        if match is None or match.end(1) == match.start(1):
+            return None
+        ids = self.reply_token_ids(reply)
+        for index in range(len(ids)):
+            if len(self.tokenizer.decode(ids[: index + 1])) >= match.end(1):
+                return index
+        return None
+
+    def extract_positions(
+        self, prompt: str, reply: str, layers: Sequence[int]
+    ) -> dict[tuple[str, int], list[float]]:
+        """Read several layers in one forward pass, at each of `POSITIONS`.
+
+        Returns a vector per (position, layer). `last` is pooled by ModelLens
+        as `extract` does with `last` pooling; `label` is the hidden state at
+        the intent value's last token, and is left out when the reply has
+        none (see `label_token_index`).
+        """
+        names = [LAYER_NAME.format(layer=layer) for layer in layers]
+        known = set(self.lens.layer_names())
+        for name in names:
+            if name not in known:
+                raise ValueError(f"Layer '{name}' not found.")
+        prefix, reply = self.format_parts(prompt, reply)
+        prefix_ids = self.tokenizer(prefix, add_special_tokens=False)["input_ids"]
+        label = self.label_token_index(reply)
+        tokens = (self.to_batch or _to_batch)(prefix_ids + self.reply_token_ids(reply))
+        if self.device is not None:
+            tokens = tokens.to(self.device)
+        self.lens.attach_layers(names)
+        self.lens.run(tokens)
+        pool = self.pool or _modellens_pool()
+        vectors: dict[tuple[str, int], list[float]] = {}
+        for layer, name in zip(layers, names, strict=True):
+            activation = self.lens.get_layer_activation(name)
+            if activation is None:
+                raise RuntimeError(f"No activation captured for {name}.")
+            vectors["last", layer] = _finite(pool(activation, "last")[0].tolist())
+            if label is not None:
+                row = activation[0, len(prefix_ids) + label]
+                vectors["label", layer] = _finite(row.tolist())
+        return vectors
+
+
+def _finite(vector: list[float]) -> list[float]:
+    """Return `vector`, or raise if any value is NaN or infinite."""
+    if not all(math.isfinite(value) for value in vector):
+        raise ValueError("Activations must be finite numbers.")
+    return vector
 
 
 def gateway_system_prompt() -> str:
