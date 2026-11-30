@@ -796,7 +796,7 @@ The oracle router over the two scores 0.697 on the test set (macro F1 0.711), wi
 
 **The November 26 run** (commit `e2db4fd`, test set only, [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690)) gave 0.536 and 0.658, with 25 and 1 format failures and the same oracle (0.697, large on 494). So main reproduces it within a point. The large model's one failure then was an `empty_reply`, which #131 no longer fails.
 
-**With #161's reply schema** (merged November 30). #161 limits each carded intent to its own card's facts, and lets intents with no card list up to 3 facts, which the gateway drops (#127). The test set, run on the same night with the schema that merged, applied to `5c80fa4`:
+**With #161's reply schema** (merged November 30). #161 limits each carded intent to its own card's facts, lets intents with no card list up to 3 facts, which the gateway drops (#127), and still gives `unknown` an empty fact list. The test set, run on the same night with the schema that merged, applied to `5c80fa4`:
 
 | Test set | Qwen3-1.7B (small) | Qwen3-4B (large) |
 | --- | --- | --- |
