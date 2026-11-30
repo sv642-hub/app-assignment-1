@@ -1,3 +1,5 @@
+"""Smoke test for one real vLLM server."""
+
 import argparse
 import asyncio
 import os
@@ -58,6 +60,7 @@ def check(
 
 
 async def main() -> None:
+    """Call a vLLM server once and check the reply."""
     parser = argparse.ArgumentParser(description="Verify one live vLLM endpoint.")
     parser.add_argument("--route", choices=("standard", "complex"), required=True)
     parser.add_argument("--base-url", required=True, help="Server URL without /v1")
@@ -100,6 +103,7 @@ async def main() -> None:
                 model=args.model,
                 system_prompt=build_system_prompt(labels, cards),
                 labels=labels,
+                cards=cards,
             )
             reply = await backend.generate("When will my new bank card arrive?")
     except (BackendCallError, BackendTimeoutError, BackendOutputError) as exc:

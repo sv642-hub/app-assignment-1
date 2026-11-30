@@ -6,6 +6,7 @@ from typing import Protocol
 
 from app_assignment_1.confidence import ScoredReply
 from app_assignment_1.intents import match_intent
+from app_assignment_1.no_match import no_match_reply
 from app_assignment_1.schemas import (
     BackendConfig,
     BackendReply,
@@ -20,12 +21,6 @@ from app_assignment_1.schemas import (
 MOCK_CONFIDENCE_MATCH = 0.9
 MOCK_CONFIDENCE_NO_MATCH = 0.3
 
-UNKNOWN_REPLY = (
-    "I'm sorry, I could not match that message to a demo banking topic. "
-    "Could you describe the banking problem you need help with? "
-    "Please rephrase your request with the details, or try an example. "
-    "This is a fictional bank demo."
-)
 # The fact the mock bad_format fault adds. No policy card lists it.
 INVENTED_FACT = "DemoBank waives every fee forever."
 
@@ -42,7 +37,8 @@ class Backend(Protocol):
     # with mock Jev, or a real model with real Jev (see semantic.py).
     mocked: bool
 
-    async def generate(self, message: str) -> BackendReply: ...
+    async def generate(self, message: str) -> BackendReply:
+        """Answer one message with this backend's intent and reply."""
 
 
 class MockBackend:
@@ -56,6 +52,7 @@ class MockBackend:
         intents: list[IntentConfig],
         cards: dict[str, PolicyCard],
     ):
+        """Keep the backend config, the intents to match and the policy cards."""
         self.config = config
         self.intents = intents
         self.cards = cards
@@ -64,6 +61,7 @@ class MockBackend:
     async def generate(self, message: str) -> BackendReply:
         # The call runs on the config it started with, as a real call runs on
         # the version it was sent to, even if a release changes it meanwhile.
+        """Match the message to an intent and fill that intent's card."""
         config = self.config
         if self.rng.random() < config.hang_rate:
             # Simulated hang: no answer until the caller gives up.
@@ -87,7 +85,7 @@ class MockBackend:
         if match is None:
             reply = ScoredReply(
                 intent="unknown",
-                reply=UNKNOWN_REPLY,
+                reply=no_match_reply(message),
                 policy_facts=[],
                 label_confidence=MOCK_CONFIDENCE_NO_MATCH,
             )
