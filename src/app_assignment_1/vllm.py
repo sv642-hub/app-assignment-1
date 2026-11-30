@@ -9,9 +9,13 @@ import httpx
 from loguru import logger
 
 from app_assignment_1.confidence import ScoredReply, label_confidence
-from app_assignment_1.labels import LabelSet
+from app_assignment_1.labels import UNKNOWN, LabelSet
 from app_assignment_1.retry import retry_async
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
+
+# The most facts an uncarded reply may list. The gateway drops them all;
+# the bound only stops the list from running on (see build_reply_schema).
+UNCARDED_MAX_FACTS = 3
 
 # HTTP statuses that mean "try again": the server or a proxy in front of it is
 # briefly unable, not that this request is wrong.
@@ -112,6 +116,83 @@ def build_system_prompt(labels: LabelSet, cards: dict[str, PolicyCard]) -> str:
     )
 
 
+def build_reply_schema(
+    labels: LabelSet, cards: dict[str, PolicyCard]
+) -> dict[str, Any]:
+    """The JSON schema vLLM constrains each reply to, one branch per case.
+
+    The gateway's format check (service.py, `Gateway._shape`) rejects facts
+    that are not on the chosen intent's card. Putting the same rule in the
+    schema means the model cannot produce those replies (#125):
+
+    - each intent with a policy card gets its own branch, whose
+      `policy_facts` must be one or more of that card's facts, word for word;
+    - every other intent shares one branch whose `policy_facts` may list up
+      to UNCARDED_MAX_FACTS facts from any card;
+    - `unknown` has no `policy_facts`.
+
+    The uncarded branch allows facts because the gateway drops them without
+    failing the reply (#127). With an empty list forced instead, the model
+    often wanted to cite a neighbouring card's fact after `[`, could not, and
+    wrote whitespace until it hit `max_tokens`: 84 large-model cut-offs on
+    the #161 test-set run, all on uncarded intents. The bound keeps the list
+    from looping.
+
+    Carded and `unknown` replies must be non-empty only because the prompt
+    asks the model to write one; the gateway replaces that text, so this can
+    change together with the prompt.
+    """
+    missing = sorted(set(cards) - labels.names)
+    if missing:
+        raise ValueError(f"Policy cards for unknown labels: {', '.join(missing)}")
+
+    def branch(
+        intents: list[str], reply: dict[str, Any], facts: dict[str, Any]
+    ) -> dict[str, Any]:
+        """One anyOf branch: the intents it covers and its reply and facts rules."""
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["intent", "reply", "policy_facts"],
+            "properties": {
+                "intent": {"type": "string", "enum": intents},
+                "reply": reply,
+                "policy_facts": facts,
+            },
+        }
+
+    text = {"type": "string", "minLength": 1}
+    no_facts = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    any_card_facts = {
+        "type": "array",
+        "maxItems": UNCARDED_MAX_FACTS,
+        "items": {
+            "type": "string",
+            "enum": sorted({fact for card in cards.values() for fact in card.facts}),
+        },
+    }
+    carded = [
+        branch(
+            [name],
+            text,
+            {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string", "enum": list(cards[name].facts)},
+            },
+        )
+        for name in sorted(cards)
+    ]
+    uncarded = sorted(labels.names - set(cards) - {UNKNOWN})
+    return {
+        "anyOf": [
+            *carded,
+            branch(uncarded, {"type": "string"}, any_card_facts),
+            branch([UNKNOWN], text, no_facts),
+        ]
+    }
+
+
 class VLLMBackend:
     mocked = False
 
@@ -122,6 +203,7 @@ class VLLMBackend:
         model: str,
         system_prompt: str,
         labels: LabelSet,
+        cards: dict[str, PolicyCard],
         retry_attempts: int = 1,
         retry_base_seconds: float = 0.25,
         retry_max_seconds: float = 2.0,
@@ -135,8 +217,7 @@ class VLLMBackend:
         self.client = client
         self.model = model
         self.system_prompt = system_prompt
-        self.reply_schema = BackendReply.model_json_schema()
-        self.reply_schema["properties"]["intent"]["enum"] = sorted(labels.names)
+        self.reply_schema = build_reply_schema(labels, cards)
 
     def _log_retry(self, attempt: int, exc: Exception, delay: float) -> None:
         """Say that a failed call will be repeated. Codes only, no text."""
@@ -211,9 +292,13 @@ class VLLMBackend:
         """Read the reply, its intent confidence and its token counts."""
         try:
             choice = response.json()["choices"][0]
+            # A reply cut off at max_tokens is incomplete JSON. Say so, since
+            # it needs a different fix from a model that writes bad JSON.
+            if choice.get("finish_reason") == "length":
+                raise BackendOutputError("Backend reply was cut off at max_tokens")
             content = choice["message"]["content"]
             reply = BackendReply.model_validate_json(content)
-        except (ValueError, KeyError, IndexError, TypeError):
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise BackendOutputError("Backend returned invalid output") from None
         # A missing or unreadable logprobs block only loses the score.
         logprobs = choice.get("logprobs") if isinstance(choice, dict) else None
