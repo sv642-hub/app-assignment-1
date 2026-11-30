@@ -10,6 +10,7 @@ const SCREENS = [
 // Behind the Settings button at the bottom of the sidebar.
 const SETTINGS_SCREENS = [
   { id: "jev", label: "Jev" },
+  { id: "deployments", label: "Deployments" },
   { id: "metrics", label: "Metrics" },
 ];
 

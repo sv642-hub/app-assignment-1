@@ -103,6 +103,7 @@ class Stopped(Exception):
 
 
 def questions_for(labels: LabelSet, order: str) -> dict[str, Any]:
+    """The Jev questions with the route options in the given order."""
     questions = build_questions(labels)
     questions["route"]["criteria"] = {
         name: ROUTE_CRITERIA[name] for name in ORDERS[order]
@@ -121,6 +122,7 @@ def questions_sha256(labels: LabelSet) -> dict[str, str]:
 
 
 def sample(examples: Sequence[Example], per_intent: int | None) -> list[Example]:
+    """Pick examples per intent, or all of them when no limit is set."""
     if per_intent is None:
         return list(examples)
     by_intent: dict[str, list[Example]] = defaultdict(list)
@@ -136,6 +138,7 @@ def sample(examples: Sequence[Example], per_intent: int | None) -> list[Example]
 
 
 def pinned(meta: Record) -> Record:
+    """The run settings that must match when a run is resumed."""
     return {k: v for k, v in meta.items() if k not in RESUME_KEYS_NOT_PINNED}
 
 
@@ -158,6 +161,7 @@ def read_records(path: Path, repair: bool = False) -> list[Record]:
 async def call_once(
     router: TypeSafeJevRouter, example: Example, order: str, repeat: int
 ) -> Record:
+    """Call Jev once and return the result record."""
     record: Record = {
         "row": example.source_row,
         "intent": example.intent,
@@ -249,6 +253,7 @@ async def run_experiment(
                 handle.write("\n")
 
             async def one(example: Example, order: str, repeat: int) -> None:
+                """Make one call, within the concurrency and budget limits."""
                 nonlocal made, errors_in_a_row, stop_reason
                 async with semaphore:
                     if stop_reason:
@@ -348,11 +353,13 @@ def same_order(orders: Orders) -> float | None:
 
 
 def excess_flip(orders: Orders) -> float | None:
+    """Flip rate minus the same-order disagreement."""
     noise = same_order(orders)
     return None if noise is None else flip(orders) - noise
 
 
 def order_mean(orders: Orders, field: Callable[[Record], float]) -> list[float]:
+    """The mean of a field for each order."""
     return [statistics.fmean(map(field, orders[order])) for order in ORDERS]
 
 
@@ -365,11 +372,13 @@ def first_position(orders: Orders) -> float:
 
 
 def standard_gap(orders: Orders) -> float:
+    """Share of standard routes when first minus when second."""
     first, second = order_mean(orders, lambda r: r["route"] == "standard")
     return first - second
 
 
 def p_standard_gap(orders: Orders) -> float | None:
+    """Mean standard probability when first minus when second."""
     if any(r["p_standard"] is None for calls in orders.values() for r in calls):
         return None
     first, second = order_mean(orders, lambda r: r["p_standard"])
@@ -390,6 +399,7 @@ def verdict(result: dict[str, Any] | None, coverage: float) -> str:
 
 
 def summarize(records: Sequence[Record]) -> dict[str, Any]:
+    """Measures and intervals for a run's records."""
     meta = records[0].get("meta", {}) if records else {}
     attempts = [r for r in records if "meta" not in r and "start" not in r]
     answered = [r for r in attempts if r["error"] is None]
@@ -403,6 +413,7 @@ def summarize(records: Sequence[Record]) -> dict[str, Any]:
     coverage = len(paired) / meta["messages"] if meta.get("messages") else 0.0
 
     def per_message(stat: Callable[[Orders], float | None]) -> Any:
+        """Interval of a statistic taken per message."""
         return interval([v for v in map(stat, paired.values()) if v is not None])
 
     by_order = {
@@ -449,7 +460,10 @@ def summarize(records: Sequence[Record]) -> dict[str, Any]:
 
 
 def bounded_int(low: int, high: int) -> Callable[[str], int]:
+    """An argparse type for an integer in a range."""
+
     def parse(text: str) -> int:
+        """Parse and range-check the text."""
         value = int(text)
         if not low <= value <= high:
             raise argparse.ArgumentTypeError(f"must be {low} to {high}")
@@ -459,7 +473,10 @@ def bounded_int(low: int, high: int) -> Callable[[str], int]:
 
 
 def bounded_float(low: float, high: float) -> Callable[[str], float]:
+    """An argparse type for a float in a range."""
+
     def parse(text: str) -> float:
+        """Parse and range-check the text."""
         value = float(text)
         if not low < value <= high:
             raise argparse.ArgumentTypeError(f"must be more than {low}, at most {high}")
@@ -469,6 +486,7 @@ def bounded_float(low: float, high: float) -> Callable[[str], float]:
 
 
 def main() -> None:
+    """Run the command line."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run")
