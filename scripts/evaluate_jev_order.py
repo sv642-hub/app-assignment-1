@@ -96,7 +96,7 @@ from typing import Any
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
-from app_assignment_1.backends import UNKNOWN_REPLY, Backend, MockBackend
+from app_assignment_1.backends import Backend, MockBackend
 from app_assignment_1.banking77 import SPLIT_PATH, Example, load_split
 from app_assignment_1.config import Settings
 from app_assignment_1.evaluation import reply_format_errors
@@ -110,6 +110,7 @@ from app_assignment_1.jev import (
     create_jev_http_client,
 )
 from app_assignment_1.labels import UNKNOWN, LabelSet, load_labels
+from app_assignment_1.no_match import no_match_reply
 from app_assignment_1.real_backends import open_vllm_backends
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 from app_assignment_1.service import FALLBACK_REPLY, UNCARDED_REPLY
@@ -375,7 +376,10 @@ async def run_experiment(
 
 
 def customer_reply(
-    generated: BackendReply, labels: LabelSet, cards: Mapping[str, PolicyCard]
+    message: str,
+    generated: BackendReply,
+    labels: LabelSet,
+    cards: Mapping[str, PolicyCard],
 ) -> str:
     """The text the customer gets for a generated reply, built as
     `Gateway._shape` builds it: the model's own text is never shown.
@@ -384,7 +388,7 @@ def customer_reply(
         return FALLBACK_REPLY
     intent = generated.intent
     if intent == UNKNOWN:
-        return UNKNOWN_REPLY
+        return no_match_reply(message)
     if intent not in cards:
         return UNCARDED_REPLY
     card = cards[intent]
@@ -456,7 +460,7 @@ async def generate_replies(
             async with semaphore:
                 try:
                     generated = await backend.generate(example.text)
-                    reply = customer_reply(generated, labels, cards)
+                    reply = customer_reply(example.text, generated, labels, cards)
                     valid = not reply_format_errors(generated, labels, cards)
                 except BackendOutputError:
                     reply, valid = FALLBACK_REPLY, False

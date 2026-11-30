@@ -275,7 +275,7 @@ def mock_backend() -> MockBackend:
 
 
 def test_the_generated_reply_is_what_the_gateway_would_show() -> None:
-    client = TestClient(create_app(Settings(_env_file=None)))
+    client = TestClient(create_app(Settings(_env_file=None, rate_limit_per_minute=0)))
     examples = script.sample(load_split("dev"), 1)
     shown: set[str] = set()
     with client:
@@ -284,7 +284,7 @@ def test_the_generated_reply_is_what_the_gateway_would_show() -> None:
             if body["trace"]["model"] != "qwen3-1.7b":
                 continue
             generated = asyncio.run(mock_backend().generate(example.text))
-            expected = script.customer_reply(generated, LABELS, CARDS)
+            expected = script.customer_reply(example.text, generated, LABELS, CARDS)
             assert body["reply"] == expected
             shown.add(expected)
     # Carded replies, the no-match reply and the uncarded reply are all covered.
@@ -295,8 +295,10 @@ def test_a_format_failure_builds_the_apology() -> None:
     bad = BackendReply(intent="card_arrival", reply="", policy_facts=["made up"])
     unlabeled = BackendReply(intent="not_a_label", reply="x", policy_facts=[])
 
-    assert script.customer_reply(bad, LABELS, CARDS) == script.FALLBACK_REPLY
-    assert script.customer_reply(unlabeled, LABELS, CARDS) == script.FALLBACK_REPLY
+    assert script.customer_reply("hi", bad, LABELS, CARDS) == script.FALLBACK_REPLY
+    assert (
+        script.customer_reply("hi", unlabeled, LABELS, CARDS) == script.FALLBACK_REPLY
+    )
 
 
 def generate(
