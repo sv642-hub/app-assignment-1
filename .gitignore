@@ -60,3 +60,7 @@ exports/
 # text: the reply check's replies file (scripts/evaluate_jev_order.py
 # generate-replies) must never be committed.
 results/replies*.jsonl
+
+# Local Prometheus discovery files contain private GPU addresses.
+/prometheus/targets/*
+!/prometheus/targets/.gitkeep
