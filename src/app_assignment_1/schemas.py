@@ -78,6 +78,7 @@ class Trace(StrictModel):
     # Groups requests by the settings and config files that answered them.
     # None on requests saved before it existed.
     settings_version: str | None = None
+    prompt_version: str | None = None
     # The small model's intent confidence (confidence.py), when it answered
     # and gave one. Kept when the large model then answered instead.
     escalation_score: float | None = Field(default=None, ge=0, le=1)
@@ -402,6 +403,7 @@ class ModelUsage(StrictModel):
     # failed_calls split by BackendErrorCode; codes with no failures are absent.
     failed_by_error: dict[BackendErrorCode, int] = Field(default_factory=dict)
     deadline_exceeded_calls: int = Field(default=0, ge=0)
+    priced_calls: int = Field(default=0, ge=0)
     input_tokens: int | None = None
     output_tokens: int | None = None
     estimated_cost_usd: float | None = None
@@ -497,5 +499,6 @@ class HealthResponse(StrictModel):
     jev_usage: JevUsage
     # The same ID as on each reply's trace, for the settings now in use.
     settings_version: str | None = None
+    prompt_version: str | None = None
     semantic: list[SemanticStatus]
     semantic_rules: SemanticRules

@@ -239,3 +239,45 @@ Off by default. With `APP_JEV_REPLY_CHECK_ENABLED=true`, after the reply is buil
 It costs one extra Jev call per checked request. Read the cost on the dashboard (row *1st vs 2nd Jev*) or in `gateway_reply_check_estimated_cost_usd_total` before leaving it on.
 
 Metrics: `gateway_reply_check_agreement_total{question,result}` (agree, disagree, no_signal), `gateway_reply_check_fit_total{result}`, `gateway_reply_check_latency_seconds{outcome}`, `gateway_reply_check_skipped_total{reason}` (no first answer, format fallback, breaker not closed, too many running), `gateway_reply_check_tokens_total` and `gateway_reply_check_enabled`. Rows are in `jev_reply_checks`. No alert is defined yet, because there is no measured baseline for how often the two calls agree.
+
+## Measuring a semantic baseline
+
+Use a dedicated real Jev and real Qwen gateway backed by Postgres. Run the
+Banking77 development split with semantic controller actions off. The runner
+records request IDs so the baseline tool can match the exact evaluation
+traffic to its Jev assessment.
+
+```bash
+uv run python scripts/run_eval.py run --target gateway \
+  --base-url http://127.0.0.1:8080 --dataset-csv data/banking77_split.csv \
+  --split dev --out dev-gateway.jsonl
+# Set APP_DATABASE_URL securely before exporting.
+uv run python scripts/export_analysis.py --out dev-export
+uv run python scripts/semantic_baseline.py dev-gateway.jsonl dev-export > dev-baseline.json
+```
+
+The report gives per-model and pooled disagreement, coverage, and exclusion
+counts. It uses format-passing replies on their original Jev route and skips
+escalations and fallback routes. Missing intent assessments lower coverage.
+Review coverage, sample sizes, exclusions, and differences between models before
+using the pooled rate as the shared `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE`.
+Collect a new baseline after changes to the prompts or model configuration.
+
+## Qwen usage and prompt versions
+
+Health and Prometheus report Qwen input and output tokens when vLLM supplies
+them. To estimate token-priced cost, set both
+`APP_QWEN_INPUT_PRICE_PER_MILLION_USD` and
+`APP_QWEN_OUTPUT_PRICE_PER_MILLION_USD` to JSON maps from model name to USD per
+million tokens. For example, an input map may be
+`{"qwen3-1.7b":0.05,"qwen3-4b":0.10}`. Use your own accounting rates for both
+maps. A missing price or incomplete token usage leaves a call unpriced. Health
+shows the number of priced calls. The estimate covers parsed provider replies,
+including fallback and escalation attempts that completed. Failed calls may
+have used tokens outside this estimate. Self-hosted GPU charges are tracked
+separately by the infrastructure provider.
+
+Health, request traces, and gateway evaluation output expose `prompt_version`.
+It fingerprints the real Jev questions, the enabled reply check instructions,
+and the real Qwen system prompts and reply schemas used by the gateway.
+The gateway also includes the prompt ID in its settings fingerprint.

@@ -1,6 +1,8 @@
 """Gateway flow; requests, their Jev assessments and interventions go to a Store."""
 
 import asyncio
+import hashlib
+import json
 import re
 import time
 from collections.abc import Callable, Coroutine, Sequence
@@ -17,6 +19,7 @@ from app_assignment_1.backends import Backend, MockBackend
 from app_assignment_1.breaker import CircuitBreaker
 from app_assignment_1.config import Settings, settings_version
 from app_assignment_1.intents import load_intents
+from app_assignment_1.jev import REPLY_MARKER, TypeSafeJevRouter
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.logs import add_tokens
 from app_assignment_1.metrics import GatewayMetrics
@@ -53,7 +56,7 @@ from app_assignment_1.schemas import (
 )
 from app_assignment_1.semantic import SemanticMonitor, score
 from app_assignment_1.store import MemoryStore, RevisionTaken, Store
-from app_assignment_1.vllm import BackendCallError, BackendOutputError
+from app_assignment_1.vllm import BackendCallError, BackendOutputError, VLLMBackend
 
 # Called as a request moves on: (stage, details). See Gateway.chat.
 ProgressCallback = Callable[[str, dict[str, Any]], None]
@@ -295,6 +298,7 @@ class Gateway:
             (b.config.name for b in self.backends), settings
         )
         self.settings = settings
+        self.prompt_version = self._prompt_version()
         self.settings_version = self._settings_version()
         if settings.semantic_actions_enabled:
             # A re-enabled model starts both windows again, or one old run of
@@ -413,6 +417,27 @@ class Gateway:
         """Let an operator end a model's disable and log it."""
         self.controller.operator_enable(name, reason)
 
+    def _prompt_version(self) -> str | None:
+        """Hash the provider instructions captured at startup."""
+        prompts: dict[str, Any] = {}
+        if isinstance(self.router, TypeSafeJevRouter):
+            prompts["jev"] = self.router.questions
+            if self.reply_check_enabled:
+                prompts["jev_reply"] = [REPLY_MARKER, self.router.reply_questions]
+        for backend in self.backends:
+            if isinstance(backend, VLLMBackend):
+                prompts[backend.config.name] = [
+                    backend.system_prompt,
+                    backend.reply_schema,
+                ]
+        if not prompts:
+            return None
+        # Keep dict insertion order: provider option order can affect routing.
+        encoded = json.dumps(
+            prompts, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+        return f"prompt-{hashlib.sha256(encoded).hexdigest()[:16]}"
+
     def _settings_version(self) -> str:
         """The models' live config stands in for backends.json, so a fault
         set through /v1/faults gives later requests a new ID."""
@@ -421,6 +446,7 @@ class Gateway:
             s,
             (s.intents_path, s.labels_path, s.policy_cards_path),
             [b.config.model_dump(mode="json") for b in self.backends],
+            prompt_version=self.prompt_version,
         )
 
     def set_fault(self, request: FaultRequest) -> BackendConfig:
@@ -1171,10 +1197,26 @@ class Gateway:
             self._finish_release_watch(backend)
             return None, action, False, generation
         usage.completed_calls += 1
-        add_tokens(
-            getattr(generated, "prompt_tokens", None),
-            getattr(generated, "completion_tokens", None),
-        )
+        input_tokens = getattr(generated, "prompt_tokens", None)
+        output_tokens = getattr(generated, "completion_tokens", None)
+        add_tokens(input_tokens, output_tokens)
+        if not getattr(backend, "mocked", True):
+            if input_tokens is not None:
+                usage.input_tokens = (usage.input_tokens or 0) + input_tokens
+            if output_tokens is not None:
+                usage.output_tokens = (usage.output_tokens or 0) + output_tokens
+            input_price = self.settings.qwen_input_price_per_million_usd.get(name)
+            output_price = self.settings.qwen_output_price_per_million_usd.get(name)
+            if (
+                input_tokens is not None
+                and output_tokens is not None
+                and input_price is not None
+                and output_price is not None
+            ):
+                usage.priced_calls += 1
+                usage.estimated_cost_usd = (usage.estimated_cost_usd or 0) + (
+                    input_tokens * input_price + output_tokens * output_price
+                ) / 1_000_000
         self.metrics.backend_call_latency.labels(name, "ok").observe(
             perf_counter() - call_start
         )
@@ -1542,6 +1584,7 @@ class Gateway:
                 controller_action=action,
                 mocked=mocked,
                 settings_version=self.settings_version,
+                prompt_version=self.prompt_version,
                 escalation_score=escalation_score,
                 escalated=escalated,
             ),
