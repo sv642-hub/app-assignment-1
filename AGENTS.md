@@ -9,18 +9,24 @@ Smart AI Gateway (DSAN 6700 final project): a FastAPI gateway that routes bankin
 ## Layout
 
 - `src/app_assignment_1/api.py`: FastAPI app, the `/v1/chat`, `/v1/requests/{id}` and `/v1/health` routes, the operator routes (`/v1/operator/models/{name}/disable`, `/enable`, `/release` and `/rollback`, `/v1/faults` and `/v1/faults/jev`, behind `APP_OPERATOR_TOKEN`), and the internal `/metrics` route.
+- `src/app_assignment_1/logs.py`: loguru setup (JSON lines or text, stdlib logging routed through it), the per-request fields (`annotate`, `add_tokens`) and `scrub`, which drops fields named like a message, reply or secret. Never log message text, replies or keys; log codes, counts and durations.
+- `src/app_assignment_1/middleware.py`: pure-ASGI middleware: `X-Request-ID` (kept only if plain, else new), the `APP_MAX_BODY_BYTES` limit (413), and one `request completed` log line per request.
+- `src/app_assignment_1/ratelimit.py`: per-client token bucket for `/v1/chat` and `/v1/chat/stream` (429 with `Retry-After`; `APP_RATE_LIMIT_PER_MINUTE`, `APP_RATE_LIMIT_BURST`, `APP_TRUST_FORWARDED_FOR`). Scripts that send bursts (demo, measure) need `APP_RATE_LIMIT_PER_MINUTE=0`.
+- `src/app_assignment_1/retry.py`: exponential backoff with full jitter; `VLLMBackend` uses it for timeouts, refused connections, 502/503/504 and 429 inside the attempt budget. Why a repeat is safe is in its docstring. Jev is never retried (paid call; the breaker and rule router are its fallback).
+- `src/app_assignment_1/streaming.py`: SSE for `/v1/chat/stream`: `progress` events, then one `result` or `error`.
 - `src/app_assignment_1/auth.py`: `require_operator`, the operator token check every operator route uses (403 while `APP_OPERATOR_TOKEN` is unset, 401 for a missing or wrong token).
 - `src/app_assignment_1/service.py`: gateway flow and reply format checks; saves requests and interventions to the store.
 - `src/app_assignment_1/store.py`: `Store` interface, `MemoryStore` (default) and `PostgresStore` (psycopg 3, plain SQL), plus the migration runner.
 - `src/app_assignment_1/migrations/`: numbered SQL files applied once at startup. Add a new file for schema changes; never edit one that has run.
 - `src/app_assignment_1/router.py`: `Router` interface returning a `JevResult` (route and intent answers), `MockJevRouter`, and the fallback `RuleRouter`.
 - `src/app_assignment_1/jev.py`: the real Jev client (`TypeSafeJevRouter`), one TypeSafe call with the route and intent questions; the app uses it when `APP_JEV_MODE=real` (default `mock`).
-- `src/app_assignment_1/vllm.py`: `VLLMBackend`, the real Qwen client (one OpenAI-style chat call to vLLM with a JSON schema), and its typed failures.
+- `src/app_assignment_1/vllm.py`: `VLLMBackend`, the real Qwen client (one OpenAI-style chat call to vLLM with a JSON schema that has one branch per policy card, so a reply can only list its own card's facts), and its typed failures, including a reply cut off at `max_tokens`.
 - `src/app_assignment_1/real_backends.py`: builds the two `VLLMBackend`s and their HTTP clients when `APP_PROVIDER_MODE=real`.
 - Second Jev call (reply check): after the reply is built, `Gateway` can send the message and reply to Jev (`check_reply` on the router; `ReplyCheck` record; `jev_reply_checks` table; `gateway_reply_check_*` metrics) and compare with the first call. Off unless `APP_JEV_REPLY_CHECK_ENABLED`; it never delays the customer and never touches the Jev breaker.
 - `src/app_assignment_1/confidence.py`: token confidence for the small model's intent (joint probability of the label's tokens from vLLM logprobs) and `ScoredReply`; the gateway escalates to the large model below `APP_ESCALATION_THRESHOLD` when `APP_ESCALATION_ENABLED` (off by default).
 - `src/app_assignment_1/breaker.py`: the Jev circuit breaker; while it is open the gateway skips Jev and uses the rule router.
 - `src/app_assignment_1/backends.py`: `Backend` interface and `MockBackend` (the mock Qwen backends).
+- `src/app_assignment_1/no_match.py`: the fixed no-match replies: a short one for a pure greeting, thanks or goodbye, and one that lists a few topics for everything else. Templated; no model text or customer text is shown.
 - `src/app_assignment_1/intents.py`: keyword matching over the configured intents, shared by the mocks.
 - `src/app_assignment_1/banking77.py`: the Banking77 development split (`make_split`, `load_split`) for offline evaluation; dev is 20% of Banking77 train per intent, seeded.
 - `src/app_assignment_1/labels.py`: loads the shared labels (77 Banking77 intents plus `unknown`) and derives `option_set_version`.
