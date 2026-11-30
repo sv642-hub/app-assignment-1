@@ -257,6 +257,7 @@ class MemoryStore:
             raise RevisionTaken(taken)
 
     async def commit_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
+        """Save one release change; repeating the same change returns the saved one."""
         saved = self.saved_revisions.get((event.backend, event.revision))
         if saved is not None and same_change(saved, event):
             return saved
@@ -596,6 +597,7 @@ class PostgresStore:
             raise RevisionTaken(taken)
 
     async def commit_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
+        """Save one release change; repeating the same change returns the saved one."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 f"""
