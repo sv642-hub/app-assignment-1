@@ -13,11 +13,13 @@ DEV_SPLIT = Path("data/banking77_split.csv")
 
 
 def read_jsonl(path):
+    """Return the non-empty lines of a JSON Lines file as a list of objects."""
     with path.open(encoding="utf-8") as stream:
         return [json.loads(line) for line in stream if line.strip()]
 
 
 def summarize(run, requests, assessments, dataset_sha256):
+    """Count agreement between Jev and each model and return the report dict."""
     header, *items = run
     if (
         header.get("type") != "run"
@@ -90,6 +92,7 @@ def summarize(run, requests, assessments, dataset_sha256):
     settings, prompt = versions.pop()
 
     def rates(samples):
+        """Turn agree/disagree/no-signal counts into coverage and disagreement rate."""
         scored = samples["agree"] + samples["disagree"]
         total = scored + samples["no_signal"]
         return {
@@ -113,6 +116,7 @@ def summarize(run, requests, assessments, dataset_sha256):
 
 
 def main():
+    """Read the run and export files and print the baseline report."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("export_dir", type=Path)
