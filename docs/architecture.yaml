@@ -207,9 +207,8 @@ components:
     items:
       - built: Skeleton and gate check
       - built: "Escalation to 4B on token confidence, off by default"
-      - built: Extractor and gate script, not yet run
-      - todo: Load Qwen3-1.7B outside vLLM; real activations
-      - todo: Gate run a week after the GPU host and dev split
+      - built: Gate run on real activations; passed offline
+      - todo: Text-only control; probe in the live path
 
   ci:
     title: CI smoke tests (GitHub Actions)

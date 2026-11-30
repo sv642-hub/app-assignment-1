@@ -2,7 +2,7 @@
 
 The probe reads Qwen3-1.7B activations and estimates whether the model's output is correct. Under the proposed label (see "Proposed decisions"), that means whether it classified the message's intent correctly, and reply quality would stay with the format checks and the judge. The probe has to beat the model's own token-probability confidence on the dev set (see "Probe gate" in `docs/TEAM_PLAN.md`). Until it does, it stays out of the live system.
 
-**Status: the gate run is built but has not been run on Qwen3-1.7B.** `src/app_assignment_1/probe.py` runs end to end on mock activations, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). The dev split's completions were collected on 2026-11-30; no activations have been read yet, so there are no probe results. The gateway imports none of these modules.
+**Status: the gate passed on 2026-11-30, offline** (see "Result"). `src/app_assignment_1/probe.py` holds the gate, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). The probe is not in the live system, and the gateway imports none of these modules.
 
 ## How it fits together
 
@@ -118,9 +118,29 @@ uv run python scripts/probe_gate.py gate data/cache/probe/train.npz \
 
 The output JSON has both `GateReport`s, the cross-validation table, the counts of what was dropped, and what `extract` recorded. Only the primary report decides the gate. Token confidence is the one score the gateway uses today (the joint probability of the intent label's tokens), not the strongest of the candidates listed below; the other candidates are not saved by the dev run.
 
+## Result
+
+Run on 2026-11-30: Qwen3-1.7B at the revision vLLM serves, activations at the intent label's last token, trained on the 7,958 usable `train` replies and judged once on the 1,986 usable `dev` replies. The full output is `docs/probe_gate_2026-11-30.json` (numbers only).
+
+| | Probe AUROC (95% CI) | Token confidence AUROC | Difference (95% CI) | Passed |
+|---|---|---|---|---|
+| Primary: all replies | 0.981 (0.976 to 0.986) | 0.681 | 0.276 to 0.323 | yes |
+| Without replies the model called `unknown` (1,779 dev) | 0.976 (0.969 to 0.982) | 0.724 | 0.230 to 0.276 | yes |
+
+- **Layer:** 16 of 0 to 27, with an L2 penalty of 0.01, both chosen by cross-validation on train (AUROC 0.980). Every saved layer from 12 to 27 scored between 0.976 and 0.980, so the choice of layer barely matters past the middle of the model.
+- **Data:** the small model was right on 4,040 of the 7,958 train replies and 1,045 of the 1,986 dev replies. No reply lacked an intent value, and no prompt was repeated or shared between the sets.
+- **Tokens:** 130 train and 42 dev replies re-encode to different tokens than vLLM generated, and in every one the difference starts after the intent label. The model is causal, so the label-position activations come from exactly the tokens vLLM generated.
+
+Two controls from "Proposed decisions", computed by hand on the same dev replies after the run (not in the JSON):
+
+- **Per-intent accuracy prior:** scoring each reply by its predicted intent's accuracy on train gives AUROC 0.834. Knowing the predicted intent explains part of the probe's lead over token confidence, but not most of it.
+- **Within each predicted intent** (weighted by size, over the 1,533 dev replies whose predicted intent has both right and wrong replies): probe 0.955, token confidence 0.776. The probe still separates right from wrong among replies with the same predicted intent.
+
+What this does not show: the text-only classifier control is not run, so it is not known how much of the signal a classifier on the message alone would match. The labels are Banking77's, which may be wrong on up to 14% of messages (see "Proposed decisions"); no wrong cases were checked by hand. It is one model, one split and one run. Using the probe live would need the activations from the serving path, which vLLM does not return; that is not built.
+
 ## Still to build
 
-- The real run: `scripts/probe_gate.py` on Qwen3-1.7B, after the train split's completions are collected.
+- The text-only classifier control, and a hand check of a sample of the wrong cases.
 - The other token confidence candidates below. Only the joint label probability is saved today.
 - The controls, routing analysis and escalation curve below. The gate script reports AUROC only.
 
