@@ -6,6 +6,7 @@ from typing import Protocol
 
 from app_assignment_1.confidence import ScoredReply
 from app_assignment_1.intents import match_intent
+from app_assignment_1.no_match import no_match_reply
 from app_assignment_1.schemas import (
     BackendConfig,
     BackendReply,
@@ -20,12 +21,6 @@ from app_assignment_1.schemas import (
 MOCK_CONFIDENCE_MATCH = 0.9
 MOCK_CONFIDENCE_NO_MATCH = 0.3
 
-UNKNOWN_REPLY = (
-    "I'm sorry, I could not match that message to a demo banking topic. "
-    "Could you describe the banking problem you need help with? "
-    "Please rephrase your request with the details, or try an example. "
-    "This is a fictional bank demo."
-)
 # The fact the mock bad_format fault adds. No policy card lists it.
 INVENTED_FACT = "DemoBank waives every fee forever."
 
@@ -90,7 +85,7 @@ class MockBackend:
         if match is None:
             reply = ScoredReply(
                 intent="unknown",
-                reply=UNKNOWN_REPLY,
+                reply=no_match_reply(message),
                 policy_facts=[],
                 label_confidence=MOCK_CONFIDENCE_NO_MATCH,
             )

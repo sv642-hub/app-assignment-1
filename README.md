@@ -596,7 +596,7 @@ Open `http://YOUR_INSTANCE_IP:8080` and send a chat message. Leave Compose runni
 
 ## GPU host (vLLM)
 
-The two Qwen models run on a separate Jetstream2 GPU instance, using [`compose.gpu.yml`](compose.gpu.yml). The gateway does not call them yet: it still uses the mock backends until the Qwen backends are wired in. This section sets up the servers, so the client and the probe have something real to test against.
+The two Qwen models run on a separate Jetstream2 GPU instance, using [`compose.gpu.yml`](compose.gpu.yml). The gateway calls them when `APP_PROVIDER_MODE=real` (see [Real Qwen in Compose](#real-qwen-in-compose)); Compose and CI use the mock backends by default. [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) says which mode each instance runs now. This section sets up the servers.
 
 | Server | Model and pinned revision | Served name | Address |
 | --- | --- | --- | --- |
@@ -762,13 +762,48 @@ How it scores, following the integration plan:
 - **What the format check cost.** For the small and large targets, `score` also prints the format failures by type, the intent accuracy before the check (the model's own intent, as if every reply passed), and how many right intents the check turned into the apology. The gateway target only returns the checked intent, so it shows the failures by type alone.
 - **Where it goes wrong:** `score --top N` lists the N intents with the lowest recall and the N most common mistakes, as gold intent and the model's own answer. `score --json` includes the top 20 mistakes (or `--top N`).
 
+**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, is a placeholder. The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
+
+```bash
+uv run python scripts/run_eval.py run --target small --base-url http://GPU_PRIVATE_IP:8001 \
+  --dataset-csv data/banking77_split.csv --split dev --out eval/dev-small.jsonl
+uv run python scripts/run_eval.py run --target large --base-url http://GPU_PRIVATE_IP:8002 \
+  --dataset-csv data/banking77_split.csv --split dev --out eval/dev-large.jsonl
+uv run python scripts/run_eval.py escalation eval/dev-small.jsonl eval/dev-large.jsonl
+```
+
+For each threshold it prints accuracy, macro F1, how many messages went to the large model, and how many of those the large model got right where the small one was wrong (`gained`) or the reverse (`lost`). `--thresholds 0.2,0.4` picks the thresholds and `--json` gives the same as JSON. Pick the threshold on the dev split (1,989 messages) and check it once on the test set; the command says so when it is given test-set results. The replay assumes the large model is usable and has time left, which a live request may not. A failed small call is the same at every threshold: the gateway tries the large model for it as a fallback, not an escalation. Results from before the runner saved confidence are refused; run the small target again into a new file.
+
 Results are JSONL: a `run` line with the dataset's SHA-256, the target, the model, `option_set_version` and the git commit, then one line per message keyed by its row in the dataset. They hold **no message or reply text**. A stopped run continues when you rerun the same command from the same git commit; a different commit is refused, so one file never mixes two versions of the code. A cut-off last line (after a kill or a full disk) is dropped and that message sent again.
 
 Failed calls come in two kinds, and both count as wrong:
 - **Kept**, because they are what a customer would have got: invalid output from the model (`BackendOutputError`), or an error status from the gateway (`unavailable` for a 503, `HTTP422` for a message it refuses). A rerun does not send these again.
 - **Retried**, because they are harness problems: timeouts, refused connections, a 502 from the proxy. `score` says how many are left; rerun the same command to retry them before reporting numbers.
 
-On the mock models, both score about 4% on the official test set: the mock matches keywords for 10 intents and answers `unknown` to the rest. That checks the runner, not the models. No real-model results yet.
+On the mock models, both score about 4% on the official test set: the mock matches keywords for 10 intents and answers `unknown` to the rest. That checks the runner, not the models.
+
+### Results on the real models
+
+Measured on November 26, 2026: the official Banking77 test set (3,080 messages), each model called directly, one run per model, temperature 0, from the CPU instance. The code was commit `e2db4fd` (main with #126, #127 and #128), with the runner's format checks matching the gateway's. Full write-up: [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690).
+
+| | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Accuracy (95% CI) | 0.536 (0.519–0.554) | 0.658 (0.642–0.675) |
+| Macro F1 | 0.544 | 0.667 |
+| Format failures | 25 (0.8%), all `unknown_policy_facts` | 1 (0.03%), `empty_reply` |
+| Failed calls | 1 `BackendOutputError` | 0 |
+
+The oracle router over the two scores 0.697 (macro F1 0.710), with the large model on 494 of the 3,080 messages (16%). That is the most any router choosing between these two models could reach on this set, and it uses the large model on far fewer messages than always-large.
+
+What the run showed:
+- **The format check nearly stopped costing accuracy.** The first run (November 25) scored 0.344 and 0.387, with 39% and 36% of replies failing the check, almost all for policy facts on intents with no card. #127 drops those facts instead, and #128 fills an empty `unknown` reply. Re-scoring the first run's files under those two rules gives 0.544 and 0.659: the models' own intent accuracy before the check. #126's check that the facts come from the chosen intent's card then costs about 0.8 points on the small model.
+- **The remaining failures sit on two intents.** The small model's 25 are `pending_transfer` (16) and `wrong_amount_of_cash_received` (9); the large model's one is `pending_transfer`. The overall rate is far below the controller's 50%, but how often each of those intents fails has not been measured, so a run of customers asking the same thing could see more.
+- **#131 changes one reply.** Since #131, the model's own text no longer fails a carded or `unknown` reply. On these results that turns the large model's one `empty_reply` into a pass, so at most one more correct answer (still 0.658); the small model's 25 still fail. That is from re-scoring the recorded errors, not a new run.
+- **Wrong answers lean toward intents with a card.** 30% of the small model's wrong answers (423 of 1,408) and 29% of the large model's (301 of 1,052) are one of the 10 carded intents, which are 13% of the labels. The card facts in the prompt may pull the models toward them; that is not tested.
+- **`get_physical_card` is never right** on either model; it is mostly answered `change_pin` (24 and 33 times).
+- **Temperature 0 is not fully deterministic.** The first two runs of the first version differed by under half a point.
+
+Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency, the escalation threshold (the runs above saved no confidence scores), the fresh set, and anything on main after `e2db4fd` beyond the re-scoring above.
 
 ## Tests and project layout
 
