@@ -28,6 +28,13 @@ class ScoredReply(BackendReply):
     # Token counts from vLLM's usage block, for the request log.
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # The completion exactly as vLLM returned it, and the text of each token
+    # it generated (from logprobs, so the end-of-turn token is last). The
+    # offline probe needs both to read the activations the model had
+    # (docs/PROBE.md). The gateway never stores or logs them. None from the
+    # mock, and the tokens are None when the logprobs are missing or odd.
+    raw_completion: str | None = None
+    completion_token_texts: list[str] | None = None
 
 
 def label_confidence(content: str, tokens: Sequence[Any]) -> float | None:

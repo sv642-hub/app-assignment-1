@@ -8,6 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
+- `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - Optional second Jev call that checks each reply, off by default (#133).
 - Escalation to Qwen3-4B when the small model's intent confidence is low, off by default (#134).
 - Real vLLM backends for Qwen3-1.7B and Qwen3-4B, with typed failures (#117).
