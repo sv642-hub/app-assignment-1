@@ -14,7 +14,7 @@ from pydantic import TypeAdapter
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 from app_assignment_1.vllm import (
-    REPLY_MAX_LENGTH,
+    UNCARDED_MAX_FACTS,
     BackendCallError,
     BackendOutputError,
     BackendTimeoutError,
@@ -241,23 +241,24 @@ def test_a_carded_intent_may_only_use_its_own_card() -> None:
     assert not set(allowed["items"]["enum"]) & set(CARDS["card_arrival"].facts)
 
 
-def test_uncarded_intents_and_unknown_have_no_facts() -> None:
+def test_unknown_has_no_facts() -> None:
+    branch = branches_by_intent()[UNKNOWN]
+    assert branch["properties"]["policy_facts"]["maxItems"] == 0
+    assert branch["properties"]["reply"]["minLength"] == 1
+
+
+def test_uncarded_intents_may_list_a_few_facts_from_any_card() -> None:
+    # Forcing an empty list made the model write whitespace after `[` until it
+    # hit max_tokens (#161). The gateway drops these facts (#127).
     branches = branches_by_intent()
     uncarded = LABELS.names - set(CARDS) - {UNKNOWN}
     assert uncarded
-    for name in uncarded | {UNKNOWN}:
-        assert branches[name]["properties"]["policy_facts"]["maxItems"] == 0
-    assert branches[UNKNOWN]["properties"]["reply"]["minLength"] == 1
-
-
-def test_every_branch_caps_the_reply_length() -> None:
-    # A long reply comes before the facts and can use up max_tokens (#161).
-    schema = build_reply_schema(LABELS, CARDS)
-    for branch in schema["anyOf"]:
-        assert branch["properties"]["reply"]["maxLength"] == REPLY_MAX_LENGTH
-        assert list(branch["properties"]).index("reply") < list(
-            branch["properties"]
-        ).index("policy_facts")
+    all_facts = {fact for card in CARDS.values() for fact in card.facts}
+    for name in uncarded:
+        facts = branches[name]["properties"]["policy_facts"]
+        assert facts["maxItems"] == UNCARDED_MAX_FACTS
+        assert set(facts["items"]["enum"]) == all_facts
+        assert "minItems" not in facts
 
 
 def test_a_card_for_a_label_that_does_not_exist_is_refused() -> None:

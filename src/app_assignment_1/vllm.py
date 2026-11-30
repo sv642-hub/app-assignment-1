@@ -13,15 +13,13 @@ from app_assignment_1.labels import UNKNOWN, LabelSet
 from app_assignment_1.retry import retry_async
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 
+# The most facts an uncarded reply may list. The gateway drops them all;
+# the bound only stops the list from running on (see build_reply_schema).
+UNCARDED_MAX_FACTS = 3
+
 # HTTP statuses that mean "try again": the server or a proxy in front of it is
 # briefly unable, not that this request is wrong.
 TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
-
-# The longest `reply` the schema allows. The gateway never shows the model's
-# own reply text (#131), and `reply` comes before `policy_facts` in the JSON,
-# so without a cap a long reply can use up `max_tokens` before the facts are
-# written. On #161's test-set run that cut off 78 large-model replies.
-REPLY_MAX_LENGTH = 400
 
 
 class BackendCallError(Exception):
@@ -129,11 +127,18 @@ def build_reply_schema(
 
     - each intent with a policy card gets its own branch, whose
       `policy_facts` must be one or more of that card's facts, word for word;
-    - every other intent shares one branch with no `policy_facts`;
+    - every other intent shares one branch whose `policy_facts` may list up
+      to UNCARDED_MAX_FACTS facts from any card;
     - `unknown` has no `policy_facts`.
 
-    In every branch `reply` is capped at REPLY_MAX_LENGTH characters. Carded
-    and `unknown` replies must also be non-empty, only because the prompt
+    The uncarded branch allows facts because the gateway drops them without
+    failing the reply (#127). With an empty list forced instead, the model
+    often wanted to cite a neighbouring card's fact after `[`, could not, and
+    wrote whitespace until it hit `max_tokens`: 84 large-model cut-offs on
+    the #161 test-set run, all on uncarded intents. The bound keeps the list
+    from looping.
+
+    Carded and `unknown` replies must be non-empty only because the prompt
     asks the model to write one; the gateway replaces that text, so this can
     change together with the prompt.
     """
@@ -156,8 +161,16 @@ def build_reply_schema(
             },
         }
 
-    text = {"type": "string", "minLength": 1, "maxLength": REPLY_MAX_LENGTH}
+    text = {"type": "string", "minLength": 1}
     no_facts = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    any_card_facts = {
+        "type": "array",
+        "maxItems": UNCARDED_MAX_FACTS,
+        "items": {
+            "type": "string",
+            "enum": sorted({fact for card in cards.values() for fact in card.facts}),
+        },
+    }
     carded = [
         branch(
             [name],
@@ -174,9 +187,7 @@ def build_reply_schema(
     return {
         "anyOf": [
             *carded,
-            branch(
-                uncarded, {"type": "string", "maxLength": REPLY_MAX_LENGTH}, no_facts
-            ),
+            branch(uncarded, {"type": "string"}, any_card_facts),
             branch([UNKNOWN], text, no_facts),
         ]
     }
