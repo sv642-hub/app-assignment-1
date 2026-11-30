@@ -34,7 +34,7 @@ Smart AI Gateway (DSAN 6700 final project): a FastAPI gateway that routes bankin
 - `src/app_assignment_1/evaluation.py`: offline evaluation: loads the official Banking77 test set (pinned download) or a `text,intent` CSV, mirrors the gateway's format checks, scores accuracy and macro F1 over the 77 intents, builds the oracle router from the small and large results, and replays the gateway's low-confidence escalation over them at any threshold (`escalate`, `escalation_sweep`).
 - `src/app_assignment_1/releases.py`: model releases: the version each model serves (`base` or one from `config/releases.json`), the rollback target, and the release events saved through `Store` and reloaded at startup.
 - `src/app_assignment_1/probe.py`: offline linear probe skeleton and gate check; not used by the gateway. See `docs/PROBE.md`.
-- `src/app_assignment_1/probe_modellens.py`: `ModelLensExtractor`, the real activation extractor for the probe, built on ModelLens. Needs the optional `probe` extra (`uv sync --extra dev --extra probe`); not used by the gateway.
+- `src/app_assignment_1/probe_modellens.py`: `ModelLensExtractor`, the real activation extractor for the probe, built on ModelLens. Needs the optional `probe` extra (`uv sync --extra probe`); not used by the gateway.
 - `src/app_assignment_1/records.py`: `JevAssessment` records for the semantic monitor and the checks on them. The gateway builds two records per request and saves them with the request through `Store`.
 - `src/app_assignment_1/semantic.py`: in-memory semantic monitor; scores each model's intent against Jev's intent answer, per model, with coverage and a baseline; only when Jev and the model are both mocks or both real (`Backend.mocked`). The controller acts on it only with `APP_SEMANTIC_ACTIONS_ENABLED` (off by default).
 - `src/app_assignment_1/metrics_catalog.py`: loads and renders the metrics catalog, `config/metrics.yaml` (targets, metric definitions and PromQL, kept once). Not read by the gateway; needs PyYAML from the `dev` extra. `docs/METRICS.md` is generated from the YAML by `scripts/build_metrics_docs.py` (`--check` fails if stale). `tests/test_metrics_catalog.py` fails when the dashboard, alerts, settings defaults or docs drift from it. Thresholds that are `APP_` settings stay in `config.py`; the catalog only names them.
@@ -57,6 +57,7 @@ Smart AI Gateway (DSAN 6700 final project): a FastAPI gateway that routes bankin
 - `scripts/jev_live_check.py`: the B6 live Jev check, run by hand with a TypeSafe key. `sample` draws messages from the Banking77 training split, `run` calls Jev once per message, and `summarize` prints the measurements. Its logs keep no message text.
 - `scripts/chaos_demo.py`: live chaos demo; injects the three faults through `/v1/faults` into a stack started with `compose.demo.yml` and prints what the controller did. Runbook: `docs/CHAOS_DEMO.md`.
 - `scripts/render_architecture.py`: draws `docs/architecture.svg` from `docs/architecture.yaml`; `--check` fails if they differ.
+- `scripts/render_architecture_open_prs.py`: draws `docs/architecture-open-prs.svg` (and a PNG copy) from `docs/architecture.yaml` plus `docs/architecture-open-prs.yaml`, which lists the open PRs. A dated snapshot, not checked by CI; `tests/test_architecture_open_prs.py` only checks that the overlay names real components. Redraw it when you want a fresh picture; do not put open-PR items in `docs/architecture.yaml`.
 - `env/`: `.env.example`, `.env.production.example` and `postgres.env.example` templates. Real `env/.env` and `env/postgres.env` are optional and ignored by git. `compose.defaults.env` holds public throwaway values (store and database password) so Compose and CI start without private files; never use it for a deployment.
 - `compose.yml`: `gateway`, `postgres` (named volume `postgres-data`), `proxy`, `prometheus`, `grafana` and the one-off `grafana-db-setup` services; only `proxy` publishes a port. `compose.chaos.yml`: override that makes the small model corrupt every reply. `compose.outage.yml`: override that makes every call to the small model raise an error. `compose.labelswap.yml`: override that makes the small model answer with the wrong intent and turns semantic actions on, so the controller disables it. `compose.demo.yml`: demo-only override with a public operator token, semantic actions on and a 20 s cooldown, for `scripts/chaos_demo.py`. `compose.real.yml`: override for real Qwen; sets `APP_PROVIDER_MODE=real` and passes `APP_VLLM_API_KEY` in from the shell, so the key never goes in an env file.
 - `compose.gpu.yml`: a separate Compose project for the GPU host. `vllm-small` (Qwen3-1.7B, port 8001) and `vllm-large` (Qwen3-4B, port 8002), with pinned vLLM and model revisions. The model cache is a host directory, `MODEL_CACHE_DIR` (an attached volume on Jetstream2). Each binds only to `VLLM_BIND_IP` from `env/gpu.env` and requires the bearer key `VLLM_API_KEY` on `/v1`; all three settings are required (template `env/gpu.env.example`; the real file is ignored by git). `tests/test_compose_ports.py` checks the port rules.
@@ -76,7 +77,7 @@ Run from the repo root unless noted. CI uses Python 3.13 and Node 22.
 
 ```bash
 # Install
-uv sync --extra dev --frozen
+uv sync --frozen
 
 # Python tests (Postgres store tests are skipped unless TEST_DATABASE_URL is set)
 uv run pytest
@@ -131,6 +132,9 @@ docker compose down
 - Only port 8080 (Caddy) is published. Never publish gateway, database, Prometheus or vLLM ports. The one exception is vLLM on the GPU host (`compose.gpu.yml`): it binds only to that host's private IP, so only the CPU instance can reach it. Never bind it to 0.0.0.0 or the public IP.
 - The vLLM API key lives only in `env/gpu.env` on the GPU host and `~/.vllm_api_key` on the CPU instance. Never commit it, print it, or ask anyone to paste it into a PR, issue or chat; to use it, run `export VLLM_API_KEY=$(cat ~/.vllm_api_key)` on the CPU instance.
 - Settings come from Pydantic Settings and env/ files. Never commit secrets or a real .env. Only `APP_` keys belong in `env/.env`; the Postgres container's password goes in `env/postgres.env`.
+- Every module, class, function and method in `src/` and `scripts/` has a docstring (`tests/test_docstrings.py` checks).
+- User-visible changes go under `[Unreleased]` in `CHANGELOG.md`. The version lives only in `pyproject.toml`; see `docs/RELEASING.md`.
+- Pin GitHub Actions by commit hash and container images by digest. CI scans the Git history with gitleaks (`.gitleaks.toml`); pre-commit runs it too. CI publishes the gateway image to `ghcr.io` (`gateway` and `proxy`, tagged with the commit sha and, on a release tag, the version) after all checks pass, then smoke-tests it.
 - Never store the customer's message text. `ChatResponse` has no message field; keep it that way.
 - Mocks sit behind interfaces (router, backends). Replace them by adding a real implementation, not by editing callers.
 - Do not edit the frozen evaluation set or human grades once they exist.

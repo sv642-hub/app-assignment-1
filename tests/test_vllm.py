@@ -11,6 +11,7 @@ import httpx
 import pytest
 from pydantic import TypeAdapter
 
+from app_assignment_1.confidence import ScoredReply
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 from app_assignment_1.vllm import (
@@ -164,6 +165,91 @@ def test_reply_carries_the_intent_token_confidence() -> None:
 
     reply = generate(handler)
     assert reply.label_confidence == pytest.approx(math.exp(-0.3))
+
+
+def test_reply_is_scored_when_logprobs_end_with_the_end_of_turn_token() -> None:
+    # What vLLM v0.33.0 sends for Qwen3 (checked on 2026-11-29): the last
+    # logprobs token is `<|im_end|>`, which is not in the content, and each
+    # token also has `bytes` and `top_logprobs`.
+    content = REPLY.model_dump_json()
+    start = content.index("card_arrival")
+    pieces = [content[:start], "card", "_arr", "ival", content[start + 12 :]]
+    tokens = [
+        {
+            "token": piece,
+            "logprob": lp,
+            "bytes": list(piece.encode()),
+            "top_logprobs": [],
+        }
+        for piece, lp in zip(pieces, [-5.0, -0.1, -0.2, -0.05, -7.0], strict=True)
+    ]
+    tokens.append(
+        {"token": "<|im_end|>", "logprob": -0.01, "bytes": None, "top_logprobs": []}
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"content": content},
+                        "finish_reason": "stop",
+                        "logprobs": {"content": tokens},
+                    }
+                ]
+            },
+        )
+
+    reply = generate(handler)
+    assert reply.label_confidence == pytest.approx(math.exp(-0.35))
+    # The probe needs the exact output and its tokens, end-of-turn included.
+    assert isinstance(reply, ScoredReply)
+    assert reply.raw_completion == content
+    assert reply.completion_token_texts == [*pieces, "<|im_end|>"]
+
+
+def test_raw_completion_keeps_the_models_spacing() -> None:
+    # Re-serialising the parsed reply would change this, and with it the
+    # tokens the probe reads.
+    content = (
+        '{ "intent":"card_arrival",  "reply":"Within 5 business days.",'
+        ' "policy_facts":[] }'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    reply = generate(handler)
+    assert isinstance(reply, ScoredReply)
+    assert reply.raw_completion == content
+    assert reply.completion_token_texts is None  # no logprobs
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [[{"token": "{"}, {"logprob": -0.1}], [{"token": "{"}, "}"], [{"token": None}]],
+    ids=["missing-token", "not-an-object", "null-token"],
+)
+def test_one_odd_logprobs_entry_drops_every_token_text(tokens: list[Any]) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"content": REPLY.model_dump_json()},
+                        "logprobs": {"content": tokens},
+                    }
+                ]
+            },
+        )
+
+    reply = generate(handler)
+    assert isinstance(reply, ScoredReply)
+    assert reply.completion_token_texts is None
 
 
 def test_unreadable_logprobs_only_lose_the_score() -> None:

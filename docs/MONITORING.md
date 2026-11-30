@@ -14,7 +14,7 @@ The [README](../README.md#monitor-and-controller) explains each part in detail; 
 | A model call fails | The call raises or times out | The other model answers the same request (`fallback_reason: "selected_backend_error"`); the failure goes into the model's window | Per request |
 | A model's reply is malformed | The format check | The customer gets a fixed "could not produce a valid reply" message; the failure goes into the window | Per request |
 | A model keeps failing | Failure rate of 50% or more (`APP_MONITOR_FAILURE_THRESHOLD`) over its last 20 calls (`APP_MONITOR_WINDOW`), with at least 5 calls (`APP_MONITOR_MIN_SAMPLES`) | The controller disables it for 60 s (`APP_CONTROLLER_COOLDOWN_SECONDS`). Its route's traffic goes to the other model (`selected_backend_disabled`) | Re-enabled with an empty window when the next request, Health check or Prometheus scrape after the cooldown looks at it |
-| A model hangs | A call runs past `APP_ATTEMPT_TIMEOUT_SECONDS` (6 s) while the other model could answer; 3 timeouts in a row (`APP_MONITOR_TIMEOUT_STREAK`) | The call is cut off and the other model answers that request. After 3 in a row the controller disables the model without waiting for 5 samples, so it is out about 18 s after the first hung call (3 × 6 s; not measured on real Qwen yet, and the 6 s limit rests on one eval run's latencies, not on tester load). Before this change, a hung model was estimated to take 186 s to disable (5 requests at about 31 s each; an estimate, not a measured run). A model that is only slow, past 6 s on every call, is treated the same as a hung one. Draft target: under 30 s | As for a failing model. `gateway_fault_detection_seconds` records the time from the first failure to the disable |
+| A model hangs | A call runs past `APP_ATTEMPT_TIMEOUT_SECONDS` (6 s) while the other model could answer; 3 timeouts in a row (`APP_MONITOR_TIMEOUT_STREAK`) | The call is cut off and the other model answers that request. After 3 in a row the controller disables the model without waiting for 5 samples, so it is out about 18 s after the first hung call (3 × 6 s; not measured on real Qwen yet, and the 6 s limit rests on one eval run's latencies, not on tester load). Before this change, a hung model took 186 s to disable on real Qwen (6 requests at about 31 s each; measured on 26 Nov, 185.85 s). A model that is only slow, past 6 s on every call, is treated the same as a hung one. Draft target: under 30 s | As for a failing model. `gateway_fault_detection_seconds` records the time from the first failure to the disable |
 | The failing model is the only one left | Same as above | The controller does not disable it. It logs `kept_last_backend` once and keeps serving | When the rate drops below the threshold |
 | A model gives well-formed replies with the wrong intent | The semantic monitor: its intent disagrees with Jev's more than the baseline plus 0.15. Only replies where Jev and the model are both mocks or both real are compared | By default, nothing: status `above_baseline`, a red banner on Health, and an alert. With `APP_SEMANTIC_ACTIONS_ENABLED=true`, the controller disables it like a failing model, but only while the other model is answering | The cooldown, or an operator (see [PossibleWrongIntents](#possiblewrongintents)) |
 | The other model fails while one is disabled for wrong intents | The second model's call fails | The model disabled for its intents still answers, as a last resort (`fallback_reason` ending in `semantic_last_resort`): a possibly wrong intent beats a 503. A model disabled for failures or held by an operator is never a last resort | Per request |
@@ -239,3 +239,45 @@ Off by default. With `APP_JEV_REPLY_CHECK_ENABLED=true`, after the reply is buil
 It costs one extra Jev call per checked request. Read the cost on the dashboard (row *1st vs 2nd Jev*) or in `gateway_reply_check_estimated_cost_usd_total` before leaving it on.
 
 Metrics: `gateway_reply_check_agreement_total{question,result}` (agree, disagree, no_signal), `gateway_reply_check_fit_total{result}`, `gateway_reply_check_latency_seconds{outcome}`, `gateway_reply_check_skipped_total{reason}` (no first answer, format fallback, breaker not closed, too many running), `gateway_reply_check_tokens_total` and `gateway_reply_check_enabled`. Rows are in `jev_reply_checks`. No alert is defined yet, because there is no measured baseline for how often the two calls agree.
+
+## Measuring a semantic baseline
+
+Use a dedicated real Jev and real Qwen gateway backed by Postgres. Run the
+Banking77 development split with semantic controller actions off. The runner
+records request IDs so the baseline tool can match the exact evaluation
+traffic to its Jev assessment.
+
+```bash
+uv run python scripts/run_eval.py run --target gateway \
+  --base-url http://127.0.0.1:8080 --dataset-csv data/banking77_split.csv \
+  --split dev --out dev-gateway.jsonl
+# Set APP_DATABASE_URL securely before exporting.
+uv run python scripts/export_analysis.py --out dev-export
+uv run python scripts/semantic_baseline.py dev-gateway.jsonl dev-export > dev-baseline.json
+```
+
+The report gives per-model and pooled disagreement, coverage, and exclusion
+counts. It uses format-passing replies on their original Jev route and skips
+escalations and fallback routes. Missing intent assessments lower coverage.
+Review coverage, sample sizes, exclusions, and differences between models before
+using the pooled rate as the shared `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE`.
+Collect a new baseline after changes to the prompts or model configuration.
+
+## Qwen usage and prompt versions
+
+Health and Prometheus report Qwen input and output tokens when vLLM supplies
+them. To estimate token-priced cost, set both
+`APP_QWEN_INPUT_PRICE_PER_MILLION_USD` and
+`APP_QWEN_OUTPUT_PRICE_PER_MILLION_USD` to JSON maps from model name to USD per
+million tokens. For example, an input map may be
+`{"qwen3-1.7b":0.05,"qwen3-4b":0.10}`. Use your own accounting rates for both
+maps. A missing price or incomplete token usage leaves a call unpriced. Health
+shows the number of priced calls. The estimate covers parsed provider replies,
+including fallback and escalation attempts that completed. Failed calls may
+have used tokens outside this estimate. Self-hosted GPU charges are tracked
+separately by the infrastructure provider.
+
+Health, request traces, and gateway evaluation output expose `prompt_version`.
+It fingerprints the real Jev questions, the enabled reply check instructions,
+and the real Qwen system prompts and reply schemas used by the gateway.
+The gateway also includes the prompt ID in its settings fingerprint.
