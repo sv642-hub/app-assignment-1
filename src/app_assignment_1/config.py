@@ -5,12 +5,16 @@ import json
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from psycopg.conninfo import conninfo_to_dict
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app_assignment_1.schemas import BackendName
+
+NonNegativeFinite = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 # The throwaway password in env/compose.defaults.env. It is public, so a
 # staging or production gateway refuses to start with it.
@@ -48,6 +52,14 @@ class Settings(BaseSettings):
         # Uncommenting the template line and leaving it blank means "no limit".
         """Treat a blank request-history limit as no limit."""
         return None if isinstance(value, str) and not value.strip() else value
+
+    # Optional accounting rates. An unset rate leaves the estimate unavailable.
+    qwen_input_price_per_million_usd: dict[BackendName, NonNegativeFinite] = Field(
+        default_factory=dict
+    )
+    qwen_output_price_per_million_usd: dict[BackendName, NonNegativeFinite] = Field(
+        default_factory=dict
+    )
 
     jev_timeout_seconds: float = Field(default=2, gt=0, le=30)
     rule_router_complex_min_words: int = Field(default=20, ge=1, le=2000)
@@ -288,6 +300,8 @@ def settings_version(
     settings: "Settings",
     files: Iterable[Path],
     backends: Iterable[dict[str, Any]] | None = None,
+    *,
+    prompt_version: str | None = None,
 ) -> str:
     """A short ID for the settings and config that answer requests.
 
@@ -319,6 +333,8 @@ def settings_version(
         digest.update(path.read_bytes())
     if backends is not None:
         digest.update(json.dumps(list(backends), sort_keys=True).encode())
+    if prompt_version is not None:
+        digest.update(prompt_version.encode())
     return f"settings-{digest.hexdigest()[:12]}"
 
 

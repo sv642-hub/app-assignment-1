@@ -318,7 +318,23 @@ class VLLMBackend:
             label_confidence=confidence,
             prompt_tokens=_count(usage, "prompt_tokens"),
             completion_tokens=_count(usage, "completion_tokens"),
+            raw_completion=content,
+            completion_token_texts=_token_texts(tokens),
         )
+
+
+def _token_texts(tokens: Any) -> list[str] | None:
+    """The text of each generated token from vLLM's logprobs, or None if any
+    entry is unreadable: a partial list would not line up with the reply."""
+    if not isinstance(tokens, list):
+        return None
+    texts: list[str] = []
+    for token in tokens:
+        text = token.get("token") if isinstance(token, dict) else None
+        if not isinstance(text, str):
+            return None
+        texts.append(text)
+    return texts
 
 
 def _count(usage: Any, key: str) -> int | None:

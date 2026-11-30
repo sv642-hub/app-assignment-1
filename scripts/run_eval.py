@@ -15,6 +15,12 @@
         eval/test-large.jsonl --top 10
     uv run python scripts/run_eval.py oracle eval/test-small.jsonl eval/test-large.jsonl
 
+    # The dev split for the linear probe: also keep each raw completion and
+    # its tokens (reply text: keep the file out of git)
+    uv run python scripts/run_eval.py run --target small \\
+        --base-url http://GPU_PRIVATE_IP:8001 --dataset-csv data/banking77_split.csv \\
+        --split dev --save-completion --out eval/dev-small-completions.jsonl
+
     # The gateway's low-confidence escalation replayed at several thresholds,
     # from a small and a large run of the dev split (pick the threshold there)
     uv run python scripts/run_eval.py escalation eval/dev-small.jsonl \\
@@ -33,8 +39,17 @@ same ones every time.
 
 Results are JSONL: one `run` line with the settings, then one `item` line per
 message, keyed by its row in the dataset. They hold no message text and no
-reply text. A run that stops can be started again with the same command, from
-the same git commit; it skips the rows already in the file.
+reply text, except with --save-completion (see below). A run that stops can be
+started again with the same command, from the same git commit; it skips the
+rows already in the file.
+
+--save-completion (small and large targets only) adds two fields to each
+answered item: `completion`, the model's output exactly as vLLM returned it,
+and `completion_tokens`, the text of each token it generated, from vLLM's
+logprobs. The linear probe reads activations for that exact text
+(docs/PROBE.md). The completion is reply text and may quote the message, so
+keep these files out of git: name them *completions*.jsonl, which .gitignore
+skips. The mock has no raw completion, so both are null.
 
 Failed calls come in two kinds, and both count as wrong:
 - Final: what a customer would have got. Invalid output from the model
@@ -48,7 +63,9 @@ Failed calls come in two kinds, and both count as wrong:
 
 The gateway target changes the stack it runs against (the monitor counts every
 reply, and requests are stored), so it refuses any host but localhost unless
---allow-remote is given. Never run it on the deployment testers use.
+--allow-remote is given. Never run it on the deployment testers use. Turn the
+gateway's rate limit off on that stack (APP_RATE_LIMIT_PER_MINUTE=0), or most
+calls get a 429 and have to be sent again.
 """
 
 import argparse
@@ -166,9 +183,13 @@ def git_commit() -> str:
 
 
 def backend_call(
-    backend: MockBackend | VLLMBackend, labels: LabelSet, cards: dict[str, PolicyCard]
+    backend: MockBackend | VLLMBackend,
+    labels: LabelSet,
+    cards: dict[str, PolicyCard],
+    completions: bool = False,
 ) -> Call:
-    """Build the call that sends a message to one backend."""
+    """Build the call that sends a message to one backend. With
+    `completions`, each item also keeps the raw completion and its tokens."""
 
     async def call(message: Message) -> Item:
         # The gateway's own input check, so both targets score the same rows:
@@ -195,7 +216,14 @@ def backend_call(
             # What the customer would see: a failed check gets the fallback
             # apology, which carries `unknown`.
             "predicted": UNKNOWN if errors else reply.intent,
-        }
+        } | (
+            {
+                "completion": getattr(generated, "raw_completion", None),
+                "completion_tokens": getattr(generated, "completion_token_texts", None),
+            }
+            if completions
+            else {}
+        )
 
     return call
 
@@ -217,6 +245,9 @@ def gateway_call(client: httpx.AsyncClient) -> Call:
             "model": trace["model"],
             "route": trace["route"],
             "router": trace["router"],
+            "request_id": body.get("id"),
+            "prompt_version": trace.get("prompt_version"),
+            "settings_version": trace.get("settings_version"),
             "reply_source": trace["reply_source"],
             "format_ok": trace["format_check"] == "passed",
             "format_errors": trace["format_errors"],
@@ -266,6 +297,10 @@ def error_code(exc: Exception) -> str:
     """Return a short code for an exception, never its text."""
     if isinstance(exc, GatewayAnswered | MessageRejected):
         return exc.code
+    if isinstance(exc, httpx.HTTPStatusError):
+        # The status says what to fix: 401 a token, 404 the URL, 429 the
+        # gateway's rate limit, 502 the proxy.
+        return f"HTTP{exc.response.status_code}"
     return type(exc).__name__
 
 
@@ -377,8 +412,15 @@ async def run(args: argparse.Namespace) -> int:
         "option_set_version": labels.option_set_version,
         # A random sample is its own run: a file never mixes it with others.
         "sample": sample,
+        # Whether items keep the raw completion; a file never mixes the two.
+        "completions": args.save_completion,
     }
     client: httpx.AsyncClient | None = None
+    if args.target == "gateway" and args.save_completion:
+        raise SystemExit(
+            "--save-completion needs the small or large target: the gateway "
+            "does not return the model's raw completion"
+        )
     if args.target == "gateway":
         host = urlparse(args.base_url).hostname
         if host not in LOCAL_HOSTS and not args.allow_remote:
@@ -412,7 +454,11 @@ async def run(args: argparse.Namespace) -> int:
                 labels=labels,
                 cards=cards,
             )
-        call = backend_call(backend, labels, cards)
+        call = (
+            backend_call(backend, labels, cards, completions=True)
+            if args.save_completion
+            else backend_call(backend, labels, cards)
+        )
         header |= {"model": config.name, "mocked": args.mock}
 
     out: Path = args.out
@@ -428,8 +474,13 @@ async def run(args: argparse.Namespace) -> int:
             "mocked",
             "option_set_version",
             "sample",
+            "completions",
         )
-        if any(old.get(key) != header[key] for key in keys):
+        # Files from before --save-completion have no `completions` key.
+        if any(
+            old.get(key, False if key == "completions" else None) != header[key]
+            for key in keys
+        ):
             raise SystemExit(
                 f"{out} holds a different run; use another --out to start a new one"
             )
@@ -540,6 +591,13 @@ def print_scores(paths: list[Path], top: int = 0) -> None:
             print(
                 f"  incomplete ({retry} failed calls to retry): rerun the same "
                 "command to finish it"
+            )
+        limited = sum(i.get("error") == "HTTP429" and not i.get("final") for i in items)
+        if limited:
+            print(
+                f"  {limited} calls got a 429 from the gateway's rate limit: start "
+                "the stack with APP_RATE_LIMIT_PER_MINUTE=0 (README, Offline "
+                "evaluation), then rerun"
             )
 
 
@@ -719,6 +777,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=6700, help="seed for --sample")
     p.add_argument("--concurrency", type=int, default=4)
     p.add_argument("--allow-remote", action="store_true")
+    p.add_argument(
+        "--save-completion",
+        action="store_true",
+        help="keep each raw completion and its tokens, for the linear probe "
+        "(reply text: keep the file out of git)",
+    )
 
     s = sub.add_parser("score", help="score results files")
     s.add_argument("files", type=Path, nargs="+")

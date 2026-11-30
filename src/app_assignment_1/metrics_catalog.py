@@ -106,7 +106,26 @@ class Catalog(BaseModel):
             if metric.promql and "$for_model" in metric.promql:
                 if not metric.per_model:
                     raise ValueError(f"{name}: uses $for_model but is not per_model")
+        self._check_no_reference_cycle()
         return self
+
+    def _check_no_reference_cycle(self) -> None:
+        """Refuse entries that insert each other (or themselves) with `<<name>>`:
+        rendering one would never finish."""
+        done: set[str] = set()
+
+        def visit(name: str, path: list[str]) -> None:
+            if name in path:
+                cycle = " -> ".join([*path[path.index(name) :], name])
+                raise ValueError(f"metrics insert each other: {cycle}")
+            if name in done:
+                return
+            for ref in REF.findall(self.metrics[name].promql or ""):
+                visit(ref, [*path, name])
+            done.add(name)
+
+        for name in self.metrics:
+            visit(name, [])
 
     # --- rendering -----------------------------------------------------
 

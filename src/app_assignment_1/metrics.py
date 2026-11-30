@@ -321,6 +321,24 @@ class _GatewayStateCollector(Collector):
             calls["completed"].add_metric([usage.name], usage.completed_calls)
             calls["failed"].add_metric([usage.name], usage.failed_calls)
         yield from calls.values()
+        qwen_tokens = CounterMetricFamily(
+            "gateway_qwen_tokens",
+            "Tokens reported by real Qwen backends.",
+            labels=["model", "direction"],
+        )
+        qwen_cost = CounterMetricFamily(
+            "gateway_qwen_estimated_cost_usd",
+            "Estimated Qwen cost for replies with complete usage and prices.",
+            labels=["model"],
+        )
+        for usage in gateway.usage.values():
+            if usage.input_tokens is not None:
+                qwen_tokens.add_metric([usage.name, "input"], usage.input_tokens)
+            if usage.output_tokens is not None:
+                qwen_tokens.add_metric([usage.name, "output"], usage.output_tokens)
+            if usage.estimated_cost_usd is not None:
+                qwen_cost.add_metric([usage.name], usage.estimated_cost_usd)
+        yield from (qwen_tokens, qwen_cost)
 
         # Every code for every model, so a rate query sees zeros, not gaps.
         errors = CounterMetricFamily(
@@ -440,7 +458,10 @@ class _GatewayStateCollector(Collector):
             check_cost.add_metric([mocked], check.estimated_cost_usd)
             yield check_cost
 
-        # Only models with data get a value: an empty window is not 0%.
+        # The rate and coverage gauges only have a value for a model with data:
+        # an empty window is not 0%. The above-baseline flag is different: it
+        # is served for every model, and is 0 when the status is collecting,
+        # no_baseline or normal (not only when the rate is under the baseline).
         disagreement = GaugeMetricFamily(
             "gateway_semantic_disagreement_rate",
             "Share of scored replies in the semantic window whose intent differs "

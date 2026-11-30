@@ -49,7 +49,7 @@ components:
       - built: Chat (the Playground)
       - built: "Health: per-model window, Jev summary, interventions, recent requests, usage, chaos walkthrough"
       - built: "Jev screen: mode, breaker, usage, intent agreement"
-      - todo: Deployments screen
+      - built: Deployments screen
       - todo: Chaos mode screen
 
   api_routes:
@@ -115,8 +115,8 @@ components:
     items:
       - built: Format and failed-call rate
       - built: "Jev agreement: mock-mock, real-real"
-      - built: Rate vs. a set baseline
-      - todo: Baseline from dev data
+      - built: Dev baseline tool and threshold
+      - todo: Measure baseline on live dev data
 
   controller:
     title: Controller
@@ -135,10 +135,10 @@ components:
     items:
       - built: Scrapes the gateway; no published port
       - built: Request, error and controller metrics
-      - built: Semantic and Jev cost metrics
+      - built: Semantic and model cost metrics
       - built: Alert rules, tested with promtool
-      - built: Grafana summary and full dashboard, viewer only
-      - todo: vLLM targets; Qwen cost
+      - built: Grafana viewer dashboards
+      - todo: vLLM targets
 
   postgres:
     title: postgres
@@ -156,13 +156,14 @@ components:
     title: Configuration and versioned files
     owner: "Verness: label file · Pavlos: secrets, URLs"
     items:
-      - built: Pydantic Settings, private env file, thresholds; no secrets in Git or the image
+      - built: Pydantic Settings and private env files
       - built: "Metrics catalog: targets and definitions, tested against alerts and docs"
       - simulated: 10 intents and 10 policy cards
       - built: One 78-label file; replies only for the 10 carded intents
       - built: Jev key and model, vLLM URLs and key, operator token
       - simulated: Release versions and rollback target (mock settings)
-      - todo: Prompt versions; data/ splits and fresh set
+      - built: Prompt version on live traces
+      - todo: Freeze reviewed fresh set
 
   vllm_small:
     title: vllm-small · Qwen3-1.7B
@@ -219,6 +220,8 @@ components:
       - built: Routing, Jev failure, fallback, neither backend available
       - built: Architecture diagram matches docs/architecture.yaml
       - built: Prometheus reports the gateway target up
+      - built: Gitleaks history scan on every push
+      - built: Gateway and proxy images published to ghcr.io, then smoke-tested
       - todo: Probe smoke test (stretch)
 
   chaos:
@@ -250,11 +253,11 @@ components:
       - todo: Evaluation reports
 
 layout:
-  size: [2000, 1630]
+  size: [2000, 1700]
 
   # Dashed hosts, solid groups and the testing band, drawn behind the boxes.
   areas:
-    - {at: [22, 1345, 1956, 270], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
+    - {at: [22, 1345, 1956, 335], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
     - {at: [270, 150, 1075, 1170], style: host, title: Jetstream2 CPU instance, note: "Compose runs proxy, gateway, postgres and prometheus: 4 of 6 planned services · starts at boot · host: Pavlos"}
     - {at: [1395, 150, 420, 640], style: host, title: Jetstream2 GPU instance, note: "A100X-20C · Pavlos"}
     - {at: [605, 190, 715, 565], style: group, title: gateway, note: "FastAPI · :8000 · monitor state in memory, saved to Postgres · owner: Verness"}
@@ -272,17 +275,17 @@ layout:
     format_validation: [620, 585, 340, 160]
     fault_hooks: [965, 585, 340, 160]
     jev_intent: [620, 850, 225, 222]
-    semantic_monitor: [855, 850, 225, 222]
+    semantic_monitor: [855, 850, 225, 244]
     controller: [1090, 850, 225, 222]
     prometheus: [300, 690, 270, 265]
     postgres: [300, 962, 270, 345]
-    configuration: [620, 1100, 685, 212]
+    configuration: [620, 1100, 685, 240]
     vllm_small: [1420, 225, 370, 145]
     vllm_large: [1420, 385, 370, 145]
     model_volume: [1420, 545, 370, 105]
     jev_api: [1420, 840, 370, 230]
     probe: [1420, 1080, 370, 222]
-    ci: [45, 1395, 465, 205]
+    ci: [45, 1395, 465, 270]
     chaos: [530, 1395, 465, 200]
     evaluation: [1015, 1395, 460, 210]
     reports: [1495, 1395, 455, 200]
