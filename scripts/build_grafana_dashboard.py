@@ -48,6 +48,7 @@ _cursor = {"x": 0, "y": 0, "row_h": 0}
 
 
 def _place(w: int, h: int) -> dict:
+    """Return the grid position for the next panel of the given size."""
     c = _cursor
     if c["x"] + w > 24:
         c["x"], c["y"], c["row_h"] = 0, c["y"] + c["row_h"], 0
@@ -58,6 +59,7 @@ def _place(w: int, h: int) -> dict:
 
 
 def _add(panel: dict, w: int, h: int) -> None:
+    """Append a panel to the dashboard being built."""
     global _next_id
     panel["id"] = _next_id
     _next_id += 1
@@ -74,6 +76,7 @@ def _reset() -> None:
 
 
 def row(title: str) -> None:
+    """Add a section heading row."""
     c = _cursor
     c["x"], c["y"], c["row_h"] = 0, c["y"] + c["row_h"], 0
     _add({"type": "row", "title": title, "collapsed": False, "panels": []}, 24, 1)
@@ -82,6 +85,7 @@ def row(title: str) -> None:
 
 
 def _prom(exprs: list[tuple[str, str]], instant: bool = False) -> list[dict]:
+    """Return a Prometheus query target."""
     return [
         {
             "datasource": PROM,
@@ -96,6 +100,7 @@ def _prom(exprs: list[tuple[str, str]], instant: bool = False) -> list[dict]:
 
 
 def _sql(sql: str, fmt: str) -> list[dict]:
+    """Return a Postgres query target."""
     return [
         {
             "datasource": PG,
@@ -109,6 +114,7 @@ def _sql(sql: str, fmt: str) -> list[dict]:
 
 
 def _steps(*pairs: tuple[str, float | None]) -> dict:
+    """Return threshold steps for a panel."""
     return {
         "mode": "absolute",
         "steps": [{"color": c, "value": v} for c, v in pairs],
@@ -119,6 +125,7 @@ def timeseries(
     title, exprs, unit="short", w=8, h=8, stack=False, desc="", minimum=None,
     maximum=None, thresholds=None, bars=False,
 ):  # fmt: skip
+    """Add a time-series panel for Prometheus queries."""
     custom = {
         "lineWidth": 1 if stack or bars else 2,
         "fillOpacity": 25 if stack or bars else 0,
@@ -156,6 +163,7 @@ def timeseries(
 
 def stat(title, expr, unit="short", w=4, h=4, desc="", thresholds=None,
          mappings=None, decimals=None):  # fmt: skip
+    """Add a single-value panel."""
     defaults: dict = {
         "unit": unit,
         "thresholds": thresholds or _steps(("blue", None)),
@@ -180,6 +188,7 @@ def stat(title, expr, unit="short", w=4, h=4, desc="", thresholds=None,
 
 
 def prom_table(title, expr, w=8, h=8, desc=""):
+    """Add a table panel for a Prometheus query."""
     _add(
         {
             "type": "table",
@@ -202,6 +211,7 @@ def prom_table(title, expr, w=8, h=8, desc=""):
 
 
 def sql_table(title, sql, w=12, h=8, desc=""):
+    """Add a table panel for a Postgres query."""
     _add(
         {
             "type": "table",
@@ -218,6 +228,7 @@ def sql_table(title, sql, w=12, h=8, desc=""):
 
 
 def sql_series(title, sql, w=12, h=8, desc="", stack=True, interval=None):
+    """Add a time-series panel for a Postgres query."""
     _add(
         {
             **({"interval": interval} if interval else {}),
@@ -247,6 +258,7 @@ def sql_series(title, sql, w=12, h=8, desc="", stack=True, interval=None):
 
 
 def sql_bars(title, sql, w=12, h=8, desc=""):
+    """Add a bar chart panel for a Postgres query."""
     _add(
         {
             "type": "barchart",
@@ -265,6 +277,7 @@ def sql_bars(title, sql, w=12, h=8, desc=""):
 
 
 def model_health(w: int, h: int) -> None:
+    """Add the per-model health panels."""
     _add(
         {
             "type": "state-timeline",
@@ -347,14 +360,17 @@ def _zero(expr: str) -> str:
 
 
 def _answered(w: str, fn: str = "rate") -> str:
+    """Return the query for the share of requests answered."""
     return _zero(f"sum({fn}(gateway_chat_requests_total[{w}]))")
 
 
 def _unavailable(w: str, fn: str = "rate") -> str:
+    """Return the query for the share of requests unavailable."""
     return _zero(f"sum({fn}(gateway_chat_unavailable_total[{w}]))")
 
 
 def gateway_stat(w: int) -> None:
+    """Add the gateway status panel."""
     stat("Gateway", 'up{job="gateway"}', w=w,
          mappings=[{"type": "value", "options": {
              "0": {"text": "DOWN", "color": "red"},
@@ -362,18 +378,21 @@ def gateway_stat(w: int) -> None:
 
 
 def disabled_stat(w: int) -> None:
+    """Add the disabled-models panel."""
     stat("Models disabled", "sum(gateway_model_disabled)", w=w,
          thresholds=_steps(("green", None), ("red", 1)),
          desc="Models the controller has switched off right now.")  # fmt: skip
 
 
 def traffic_stat(w: int) -> None:
+    """Add the traffic panel."""
     stat("Requests per second", f"{_answered(R)} + {_unavailable(R)}",
          unit="reqps", w=w, decimals=2,
          desc="Answered requests plus 503s.")  # fmt: skip
 
 
 def answered_stat(w: int) -> None:
+    """Add the answered-requests panel."""
     stat("Answered, no 503", cat("chat_availability", "$__range", "increase"),
          unit="percentunit", w=w, decimals=2,
          thresholds=_steps(("red", None), ("orange", 0.98),
@@ -383,6 +402,7 @@ def answered_stat(w: int) -> None:
 
 
 def traffic_by_model(w: int, h: int) -> None:
+    """Add the traffic-by-model panel."""
     timeseries("Requests per second by model",
                [(f"sum by (model) (rate(gateway_chat_requests_total[{R}]))",
                  "{{model}}"),
@@ -426,6 +446,7 @@ def build_summary() -> dict:
 
 def build() -> dict:
     # --- Overview ---------------------------------------------------------
+    """Build the full dashboard as a dict."""
     _reset()
     row("Overview")
     gateway_stat(6)
@@ -804,6 +825,7 @@ def build() -> dict:
 
 
 def model_variable() -> dict:
+    """Return the model template variable."""
     return {
         "name": "model",
         "label": "Model",
@@ -823,6 +845,7 @@ def model_variable() -> dict:
 
 
 def _dashboard(uid: str, title: str, panels: list[dict], variables: list) -> dict:
+    """Wrap panels and variables in a dashboard document."""
     return {
         "uid": uid,
         "title": title,
@@ -860,6 +883,7 @@ def _dashboard(uid: str, title: str, panels: list[dict], variables: list) -> dic
 
 
 def main() -> int:
+    """Write the dashboard JSON files, or with `--check` fail if one is stale."""
     for name, make in (
         ("smart-gateway.json", build),
         ("smart-gateway-summary.json", build_summary),
