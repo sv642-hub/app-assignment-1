@@ -789,7 +789,13 @@ def test_escalation_command_on_the_mocks(tmp_path, capsys):
     assert "small replies with a score 2/2" in text
     assert "This is the test set" not in text
     lines = [line.split() for line in text.splitlines() if line.startswith("  0.")]
-    assert [line[0] for line in lines] == ["0.00", "0.50", "0.95"]
+    assert [line[0] for line in lines] == ["0.0", "0.5", "0.95"]
+    # Thresholds near 1 print as given, not rounded to 1.00 (seen on real
+    # vLLM on 2026-11-29, where 0.999 and up all printed as 1.00).
+    assert run_eval.main([*args, "--thresholds", "0.99,0.999,0.99999"]) == 0
+    text = capsys.readouterr().out
+    rows = [line.split()[0] for line in text.splitlines() if line.startswith("  0.")]
+    assert rows == ["0.99", "0.999", "0.99999"]
     assert [line[3] for line in lines] == ["0", "1", "2"]
     assert run_eval.main([*args, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)

@@ -114,8 +114,11 @@ class Settings(BaseSettings):
     # Escalation (confidence.py): when the small model's reply passes the
     # format check but its intent confidence is below the threshold, the
     # large model answers too and its reply is used if it passes the format
-    # check. Off by default: the threshold is a placeholder until set from dev
-    # data. The score and would-be escalations are still reported with it off.
+    # check. Off by default, and the team has not chosen a threshold. On the
+    # dev split (2026-11-29, README "Results on the real models") real scores
+    # sit near 1: 0.5 escalates 1% of messages, 0.99 escalates 22% for +4.4
+    # points and 0.999 escalates 31% for +5.6. The score and would-be
+    # escalations are still reported with it off.
     escalation_enabled: bool = False
     escalation_threshold: float = Field(default=0.5, ge=0, le=1)
     request_deadline_seconds: float = Field(default=45, gt=0, le=600)

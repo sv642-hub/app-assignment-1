@@ -72,6 +72,7 @@ async def open_vllm_backends(
                 config.name,
                 prompt,
                 labels,
+                cards,
                 retry_attempts=settings.backend_retry_attempts,
                 retry_base_seconds=settings.backend_retry_base_seconds,
                 retry_max_seconds=settings.backend_retry_max_seconds,
