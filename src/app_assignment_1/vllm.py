@@ -144,6 +144,7 @@ def build_reply_schema(
     def branch(
         intents: list[str], reply: dict[str, Any], facts: dict[str, Any]
     ) -> dict[str, Any]:
+        """One anyOf branch: the intents it covers and its reply and facts rules."""
         return {
             "type": "object",
             "additionalProperties": False,
