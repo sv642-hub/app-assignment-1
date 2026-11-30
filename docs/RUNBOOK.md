@@ -243,28 +243,43 @@ scp exouser@<instance-address>:backups/gateway-<timestamp>.dump .
 
 ## 5. Restore
 
-Restore a dump into a stopped-gateway database, then start the gateway. **NOT YET RUN.** A restore has not been tested on the instance yet; the result goes in the table below.
+Restore a dump into a stopped-gateway database, then start the gateway. **NOT YET RUN on the instance.** The commands below were run on a disposable Postgres 16 database on 2026-11-30, including a restore that fails partway (see the result under step 3); a restore on the instance has not been tested, and its result goes in the table at the end.
 
-**PENDING: `scripts/restore.sh <dump-file>`.** Until then:
+**PENDING: `deploy/restore.sh FILE --yes`.** When it merges, it does all of the steps below and puts the safety dump back if the gateway does not come up. Until then:
 
-**1. Stop the gateway** so nothing writes during the restore. Postgres stays up.
-
-```bash
-docker compose -p app-assignment-1 stop gateway proxy
-```
-
-**2. Restore.** `--clean --if-exists` drops the objects in the dump before recreating them, so the database ends up as the dump was.
+**1. Check the file is a whole archive, before anything is stopped.** `pg_restore -l` is not enough: it reads only the table of contents, and a file cut off in the middle of the data passes it. Reading all of the file does not:
 
 ```bash
 FILE=~/backups/gateway-<timestamp>.dump
+docker compose -p app-assignment-1 exec -T postgres pg_restore -f /dev/null < "$FILE" && echo "whole archive"
+```
+
+You should see `whole archive`. An error such as `could not read from input file: end of file` means the file is truncated: stop here and use another backup.
+
+**2. Stop the writers, then take a safety dump.** Stop first, so no request is saved between the dump and the restore.
+
+```bash
+docker compose -p app-assignment-1 stop gateway proxy
+SAFETY=~/backups/gateway-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump
+docker compose -p app-assignment-1 exec -T postgres pg_dump -U gateway -Fc gateway > "$SAFETY"
+chmod 600 "$SAFETY"
+docker compose -p app-assignment-1 exec -T postgres pg_restore -f /dev/null < "$SAFETY" && echo "safety dump ok"
+```
+
+You should see `safety dump ok`. If it fails, do not restore: start the gateway again with `docker compose -p app-assignment-1 start gateway proxy` and find out why the dump failed.
+
+**3. Restore in one transaction.** `--clean --if-exists` drops the objects in the dump before recreating them. `--single-transaction` makes the drop and the load one unit, and `--exit-on-error` stops at the first error, so a failure rolls everything back and the database stays as it was.
+
+```bash
 docker compose -p app-assignment-1 exec -T postgres \
-  pg_restore -U gateway -d gateway --clean --if-exists --no-owner < "$FILE"
+  pg_restore -U gateway -d gateway --clean --if-exists --no-owner \
+  --single-transaction --exit-on-error < "$FILE"
 echo "exit code: $?"
 ```
 
-You should see `exit code: 0`. Warnings about objects that do not exist are fine with `--if-exists`.
+You should see `exit code: 0`. Anything else means the restore did not happen and the database is unchanged; go to **If the restore fails** below and do not start the gateway on a database you have not checked. (Without these two flags, a dump cut off partway left the first table loaded and the others empty, with the other tables dropped, on the disposable database.)
 
-**3. Start everything and check.**
+**4. Start everything and check, only after exit code 0.**
 
 ```bash
 docker compose -p app-assignment-1 up -d --wait --wait-timeout 300
@@ -275,7 +290,11 @@ curl -s http://localhost:8080/v1/health | grep -o '"status":"[a-z]*"'
 
 You should see the same request count the database had when the dump was taken, and `"status":"ok"`. The gateway rebuilds the monitor windows and running cooldowns from the restored `monitor_samples` and interventions at startup.
 
-**A restore onto a new instance:** do [Fresh install](#1-fresh-install) steps 1 and 2 first (the password in the new `env/` files becomes the new database's password), start only `postgres` with `docker compose -p app-assignment-1 up -d --wait postgres`, then run step 2 above.
+**If the restore fails** (step 3 exit code is not 0): the single transaction rolled back, so the old data is still there. Start the gateway again with `docker compose -p app-assignment-1 start gateway proxy`, then take another backup file and repeat from step 1. If you have any doubt that the database is intact, restore the safety dump with the same step 3 command, using `"$SAFETY"` in place of `"$FILE"`, and only then start the gateway. If the gateway starts but is not healthy after a good restore, do the same: stop it and restore `"$SAFETY"`.
+
+**Limit of this manual restore:** `--clean` drops only the objects in the dump. Restoring an older backup over a newer database leaves any table the newer release added, and the gateway's first migration can then fail with "relation already exists". `deploy/restore.sh` drops every table first; until it merges, restore onto a new instance (below) or a database of the same release.
+
+**A restore onto a new instance:** do [Fresh install](#1-fresh-install) steps 1 and 2 first (the password in the new `env/` files becomes the new database's password), start only `postgres` with `docker compose -p app-assignment-1 up -d --wait postgres`, then run steps 1 and 3 above (there is no data to protect, so skip the safety dump).
 
 | Date | Dump taken | Restored into | Row count before / after | Result | Who |
 | --- | --- | --- | --- | --- | --- |
