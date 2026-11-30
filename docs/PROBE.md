@@ -46,6 +46,19 @@ The standard error is about 0.2 to 0.3 points at 4,000 runs and 0.5 at 2,000. So
 
 The gateway can already escalate a message from the small model to the large one when the small model looks unsure (`confidence.py`, README "Escalation"). It is off by default. Today the score is token confidence: the joint probability of the intent label's tokens, from vLLM's logprobs. These are raw probabilities, before the JSON schema constrains the output, as vLLM returns them by default. The probe would replace that score only if it passes the gate below. The 0.5 threshold is a placeholder until the escalation curve on dev data picks one.
 
+## Collecting the dev data
+
+The probe trains and is judged on the small model's replies to the Banking77 dev split (`data/banking77_split.csv`). For each message it needs the gold intent, whether the reply was correct, the token confidence, and the reply exactly as vLLM generated it. `scripts/run_eval.py` saves all four with `--save-completion`:
+
+```bash
+export VLLM_API_KEY=$(cat ~/.vllm_api_key)
+uv run python scripts/run_eval.py run --target small \
+    --base-url http://GPU_PRIVATE_IP:8001 --dataset-csv data/banking77_split.csv \
+    --split dev --save-completion --out eval/dev-small-completions.jsonl
+```
+
+Each item then has `completion`, the raw output, and `completion_tokens`, the text of each generated token from vLLM's logprobs. These hold reply text, so keep the files out of git: `.gitignore` skips any `*completions*.jsonl`. The earlier dev runs (for the escalation threshold) were made without this option, so the dev split has to be run again. It has not been run yet.
+
 ## Reading real activations with ModelLens
 
 [ModelLens](https://github.com/SebastianVillalobosAlva/ModelLens) is Sebastian's interpretability toolkit. It captures a PyTorch model's layer outputs with forward hooks, and it supports Qwen3. It also has its own linear probes (`modellens.analysis.probing`: `train_probe`, `probe_sweep`, `apply_probe`), which help with exploring, for example choosing a layer with `probe_sweep`.
@@ -75,7 +88,7 @@ Notes:
 - The vector is the raw layer output. For the last layer, that is before the final norm, so it differs from the last entry of transformers' `hidden_states`.
 - `last` pooling takes the final position, so pass one example at a time (as `extract` does), not a padded batch.
 - `mean` averages over every token the model read, and the gateway's system prompt is most of them (about 7,500 characters, against a reply of about 100). The system prompt is the same for every request, so `mean` mostly measures it. A `mean` over the reply alone needs the reply's token offsets, like the intent-label position, and is not built.
-- The prompt and the reply are tokenized separately and their IDs joined, the way vLLM saw them, so no token merges across the boundary. Re-encoding the reply text can still differ from the IDs the model actually generated. Before the gate run, compare `token_ids` with prompt and completion IDs captured from vLLM, at the same model revision and template settings, on a sample of requests.
+- The prompt and the reply are tokenized separately and their IDs joined, the way vLLM saw them, so no token merges across the boundary. Re-encoding the reply text can still differ from the tokens the model actually generated. Before the gate run, compare the extractor's reply tokens with the `completion_tokens` saved by the dev run (below), on a sample of requests. The saved tokens end with `<|im_end|>`, which the extractor does not add.
 - The template must render the same text vLLM rendered. `CHAT_TEMPLATE_KWARGS` holds the `chat_template_kwargs` the backend sends, and a test compares the two. The backend turns Qwen3's thinking off (`enable_thinking: False`), so the extractor does too.
 - The proposed primary position, the last intent-label token, is not built yet. It needs the reply's token offsets.
 - Record the model revision, layer and pooling in `GateRunInfo`.

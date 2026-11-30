@@ -49,6 +49,8 @@ live-checks/
 
 # Downloaded evaluation data (scripts/run_eval.py)
 data/cache/
+# Eval runs with --save-completion hold reply text; name them *completions*.jsonl
+*completions*.jsonl
 
 # Analysis exports (scripts/export_analysis.py)
 exports/
