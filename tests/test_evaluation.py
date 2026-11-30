@@ -391,10 +391,10 @@ def test_resume_refuses_a_different_commit(tmp_path, monkeypatch):
         (422, "HTTP422", True),
         (413, "HTTP413", True),
         # About the harness or the stack, not the message: sent again.
-        (401, "HTTPStatusError", False),
-        (404, "HTTPStatusError", False),
-        (429, "HTTPStatusError", False),
-        (502, "HTTPStatusError", False),
+        (401, "HTTP401", False),
+        (404, "HTTP404", False),
+        (429, "HTTP429", False),
+        (502, "HTTP502", False),
     ],
 )
 def test_gateway_error_statuses(status, code, final):
@@ -824,3 +824,22 @@ def test_escalation_command_needs_scores_and_warns_on_the_test_set(tmp_path, cap
     with pytest.raises(SystemExit):
         run_eval.main(["escalation", str(paths["new"]), str(paths["large"]),
                        "--thresholds", "0.5,2"])  # fmt: skip
+
+
+def test_score_says_how_to_fix_rate_limited_calls(tmp_path, capsys):
+    # Since #156 the gateway answers 429 past 120 requests a minute; a gateway
+    # run on a stack with the limit on gets mostly 429s.
+    run_eval = load_script()
+    out = tmp_path / "gateway.jsonl"
+    header = {"type": "run", "dataset": "fresh", "dataset_size": 2,
+              "target": "gateway", "model": "gateway", "sample": None}  # fmt: skip
+    rows = [
+        {**item(0, "card_arrival", "card_arrival"), "format_ok": True},
+        {**item(1, "age_limit", None), "error": "HTTP429", "final": False},
+    ]
+    lines = [header] + [{"type": "item", **r} for r in rows]
+    out.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    assert run_eval.main(["score", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "1 calls got a 429 from the gateway's rate limit" in text
+    assert "APP_RATE_LIMIT_PER_MINUTE=0" in text

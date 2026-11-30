@@ -48,7 +48,9 @@ Failed calls come in two kinds, and both count as wrong:
 
 The gateway target changes the stack it runs against (the monitor counts every
 reply, and requests are stored), so it refuses any host but localhost unless
---allow-remote is given. Never run it on the deployment testers use.
+--allow-remote is given. Never run it on the deployment testers use. Turn the
+gateway's rate limit off on that stack (APP_RATE_LIMIT_PER_MINUTE=0), or most
+calls get a 429 and have to be sent again.
 """
 
 import argparse
@@ -254,6 +256,10 @@ def error_code(exc: Exception) -> str:
     # The type or status only: provider messages can echo the input.
     if isinstance(exc, GatewayAnswered | MessageRejected):
         return exc.code
+    if isinstance(exc, httpx.HTTPStatusError):
+        # The status says what to fix: 401 a token, 404 the URL, 429 the
+        # gateway's rate limit, 502 the proxy.
+        return f"HTTP{exc.response.status_code}"
     return type(exc).__name__
 
 
@@ -520,6 +526,13 @@ def print_scores(paths: list[Path], top: int = 0) -> None:
             print(
                 f"  incomplete ({retry} failed calls to retry): rerun the same "
                 "command to finish it"
+            )
+        limited = sum(i.get("error") == "HTTP429" and not i.get("final") for i in items)
+        if limited:
+            print(
+                f"  {limited} calls got a 429 from the gateway's rate limit: start "
+                "the stack with APP_RATE_LIMIT_PER_MINUTE=0 (README, Offline "
+                "evaluation), then rerun"
             )
 
 
