@@ -62,6 +62,10 @@ flock -n 9 || die "another deploy is running"
 pull_and_record() {
     local tag=$1 svc ref digest out=""
     IMAGE_TAG=$tag compose pull gateway proxy >&2 || return 1
+    # The start uses --pull never, so a clean host needs the other images of the
+    # stack (Postgres, Prometheus, Grafana) pulled here too. Images already
+    # present are not downloaded again.
+    IMAGE_TAG=$tag compose pull --ignore-buildable >&2 || return 1
     for svc in gateway proxy; do
         ref="$IMAGE_REPO/$svc:$tag"
         digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref") ||

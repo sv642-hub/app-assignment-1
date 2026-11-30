@@ -8,8 +8,9 @@
 # and drops the scratch database. Run it after a backup to know the backup
 # works before you need it.
 #
-# A live restore stops the gateway, takes a safety backup of what is there now
-# (label pre-restore), replaces the tables inside one transaction (so a bad file
+# A live restore stops the gateway, then takes a safety backup of what is there
+# now (label pre-restore; if it fails the gateway is started again and nothing is
+# restored), replaces the tables inside one transaction (so a bad file
 # leaves the old data in place), starts the stack again and waits for it to be
 # ready. It refuses to run without --yes: it overwrites request history.
 set -euo pipefail
@@ -64,12 +65,19 @@ fi
 
 [ "$yes" = yes ] || die "this replaces the live database; run again with --yes to confirm"
 
-say "Taking a safety backup of the live database first"
-safety=$("$ROOT/deploy/backup.sh" --label pre-restore | tail -n 1)
-say "Safety backup: $safety"
-
-say "Stopping the gateway so nothing writes during the restore"
+# Stop the writers first. A safety backup taken while the gateway still runs
+# would miss requests saved between the dump and the stop, and those would be
+# lost in both the restored data and the safety copy.
+say "Stopping the gateway so nothing writes during the backup or the restore"
 compose stop proxy gateway
+
+say "Taking a safety backup of the live database"
+if ! safety=$("$ROOT/deploy/backup.sh" --label pre-restore | tail -n 1) || [ -z "$safety" ]; then
+    compose start gateway proxy || true
+    log_line "action=restore file=$(basename "$file") result=failed reason=safety-backup"
+    die "the safety backup failed, so nothing was restored; the gateway is running again"
+fi
+say "Safety backup: $safety"
 
 # One transaction: either the whole backup is in, or the old data is untouched.
 say "Restoring $file"

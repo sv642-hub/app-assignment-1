@@ -79,7 +79,7 @@ You should see the row count of each table and `OK: the backup restores`. To rep
 deploy/restore.sh ~/backups/gateway-<time>.dump --yes
 ```
 
-It takes a safety backup (`-pre-restore`), stops the gateway, restores in one transaction, starts the stack, waits for `/v1/ready` and prints the row counts. If the restore fails, the old data is untouched.
+It stops the gateway, takes a safety backup (`-pre-restore`; if that fails the gateway starts again and nothing is restored), restores in one transaction, starts the stack, waits for `/v1/ready` and prints the row counts. If the restore fails, the old data is untouched.
 
 ## Check readiness
 

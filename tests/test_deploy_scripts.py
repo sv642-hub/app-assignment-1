@@ -161,6 +161,15 @@ def test_deploy_records_digests_and_the_deploy_log(env):
     assert "/v1/ready" in log
 
 
+def test_deploy_pulls_the_stack_dependencies_before_starting(env):
+    """--pull never needs Postgres and the rest present on a clean host."""
+    run("deploy.sh", env, "1.0.0")
+    log = calls(env)
+    deps = next(i for i, c in enumerate(log) if "pull --ignore-buildable" in c)
+    start = next(i for i, c in enumerate(log) if "--pull never" in c)
+    assert deps < start
+
+
 def test_deploy_backs_up_before_it_pulls(env):
     run("deploy.sh", env, "1.0.0")
     log = calls(env)
@@ -408,7 +417,7 @@ def test_restore_verify_uses_a_scratch_database_and_drops_it(env, dump):
     assert "action=restore-verify" in deploy_log(env)[0]
 
 
-def test_live_restore_takes_a_safety_backup_and_stops_the_gateway_first(env, dump):
+def test_live_restore_stops_the_gateway_before_the_safety_backup(env, dump):
     result = run("restore.sh", env, str(dump), "--yes")
     assert result.returncode == 0, result.stderr
     log = calls(env)
@@ -419,10 +428,22 @@ def test_live_restore_takes_a_safety_backup_and_stops_the_gateway_first(env, dum
         for i, c in enumerate(log)
         if "pg_restore" in c and "--list" not in c and "--clean" in c
     )
-    assert dumped < stopped < restored
+    assert stopped < dumped < restored
     assert "--single-transaction" in log[restored]
     assert list(Path(env["BACKUP_DIR"]).glob("*-pre-restore.dump"))
     assert deploy_log(env)[-1].endswith("result=ok")
+
+
+def test_a_failed_safety_backup_restores_nothing_and_restarts_the_gateway(env, dump):
+    result = run("restore.sh", env, str(dump), "--yes", FAKE_EMPTY_DUMP="1")
+    assert result.returncode != 0
+    assert "nothing was restored" in result.stderr
+    log = calls(env)
+    assert not any("--clean" in c for c in log)
+    stopped = next(i for i, c in enumerate(log) if " stop " in c + " ")
+    started = next(i for i, c in enumerate(log) if " start " in c + " ")
+    assert stopped < started
+    assert "reason=safety-backup" in deploy_log(env)[-1]
 
 
 def test_a_failed_restore_starts_the_old_stack_and_names_the_safety_backup(env, dump):
