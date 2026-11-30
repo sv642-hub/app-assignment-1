@@ -15,6 +15,11 @@
         eval/test-large.jsonl --top 10
     uv run python scripts/run_eval.py oracle eval/test-small.jsonl eval/test-large.jsonl
 
+    # The gateway's low-confidence escalation replayed at several thresholds,
+    # from a small and a large run of the dev split (pick the threshold there)
+    uv run python scripts/run_eval.py escalation eval/dev-small.jsonl \\
+        eval/dev-large.jsonl
+
 Datasets: `--dataset banking77-test` (the default) is the official Banking77
 test set, 3,080 messages, downloaded at a pinned commit and checked against its
 SHA-256, then cached in data/cache/ (ignored by git). `--dataset-csv PATH` is any
@@ -70,6 +75,7 @@ from app_assignment_1.evaluation import (
     Dataset,
     Message,
     confusions,
+    escalation_sweep,
     oracle,
     parse_banking77,
     parse_labelled_csv,
@@ -166,7 +172,8 @@ def backend_call(
         except ValidationError:
             raise MessageRejected() from None
         start = time.perf_counter()
-        reply = BackendReply.model_validate(await backend.generate(text))
+        generated = await backend.generate(text)
+        reply = BackendReply.model_validate(generated)
         errors = reply_format_errors(reply, labels, cards)
         return {
             "latency_ms": round((time.perf_counter() - start) * 1000, 1),
@@ -174,6 +181,10 @@ def backend_call(
             "raw_intent": reply.intent if reply.intent in labels.names else None,
             "format_ok": not errors,
             "format_errors": errors,
+            # Token confidence for the intent (confidence.py), what the gateway
+            # compares with APP_ESCALATION_THRESHOLD; None when vLLM's logprobs
+            # could not be read. A number, not text.
+            "confidence": getattr(generated, "label_confidence", None),
             # What the customer would see: a failed check gets the fallback
             # apology, which carries `unknown`.
             "predicted": UNKNOWN if errors else reply.intent,
@@ -532,15 +543,23 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_oracle(args: argparse.Namespace) -> int:
-    labels, _, _ = load_config()
-    small_header, small = read_results(args.small)
-    large_header, large = read_results(args.large)
+def read_pair(
+    small_path: Path, large_path: Path
+) -> tuple[dict[str, Any], list[Item], dict[str, Any], list[Item]]:
+    """A small and a large results file over the same messages."""
+    small_header, small = read_results(small_path)
+    large_header, large = read_results(large_path)
     if (small_header["target"], large_header["target"]) != ("small", "large"):
         raise SystemExit("Pass the small results first, then the large results")
     for key in ("dataset", "dataset_sha256", "option_set_version", "mocked", "sample"):
         if small_header.get(key) != large_header.get(key):
             raise SystemExit(f"The two results differ in {key}")
+    return small_header, small, large_header, large
+
+
+def cmd_oracle(args: argparse.Namespace) -> int:
+    labels, _, _ = load_config()
+    small_header, small, large_header, large = read_pair(args.small, args.large)
     try:
         combined = oracle(small, large)
     except ValueError as exc:
@@ -568,6 +587,81 @@ def cmd_oracle(args: argparse.Namespace) -> int:
         }
         lines = [json.dumps(header)] + [json.dumps(item) for item in combined]
         args.out.write_text("\n".join(lines) + "\n")
+    return 0
+
+
+DEFAULT_THRESHOLDS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99)
+
+
+def parse_thresholds(text: str) -> list[float]:
+    try:
+        values = [float(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a list of numbers: {text}") from None
+    if not values or any(not 0 <= v <= 1 for v in values):
+        raise argparse.ArgumentTypeError("thresholds are numbers from 0 to 1")
+    return sorted(set(values))
+
+
+def cmd_escalation(args: argparse.Namespace) -> int:
+    labels, _, _ = load_config()
+    small_header, small, large_header, large = read_pair(args.small, args.large)
+    if not any("confidence" in item for item in small):
+        raise SystemExit(
+            f"{args.small.name} has no confidence scores: it was run before the "
+            "runner recorded them. Run the small target again into a new file."
+        )
+    try:
+        rows = escalation_sweep(small, large, args.thresholds, labels)
+    except ValueError as exc:
+        raise SystemExit(f"{exc}: run both targets over the same rows") from None
+    scored = sum(
+        item.get("error") is None
+        and item.get("format_ok") is True
+        and item.get("confidence") is not None
+        for item in small
+    )
+    small_alone = score(small, labels)["accuracy"]
+    large_alone = score(large, labels)["accuracy"]
+    test_set = small_header["dataset"] == "banking77-test"
+    retry = sum(bool(i.get("error")) and not i.get("final") for i in [*small, *large])
+    if args.json:
+        report = {
+            "small": small_header,
+            "large": large_header,
+            "small_accuracy": small_alone,
+            "large_accuracy": large_alone,
+            "scored": scored,
+            "messages": len(small),
+            "thresholds": rows,
+            "test_set": test_set,
+            "failed_calls_to_retry": retry,
+        }
+        print(json.dumps(report, indent=2))
+        return 0
+    print(
+        f"escalation from {small_header['model']} to {large_header['model']} on "
+        f"{small_header['dataset']}, {len(small)} messages\n"
+        f"  small alone {_fmt(small_alone)}  large alone {_fmt(large_alone)}  "
+        f"small replies with a score {scored}/{len(small)} (the rest failed the "
+        "call or the format check, or had no score, and never escalate)"
+    )
+    print("  threshold  accuracy  macro F1  escalated (share)  gained  lost")
+    for row in rows:
+        share = _fmt(row["large_share"], 2)
+        print(
+            f"  {row['threshold']:<9.2f}  {_fmt(row['accuracy']):<8}  "
+            f"{_fmt(row['macro_f1']):<8}  {row['escalated']:>9} ({share})  "
+            f"{row['gained']:>6}  {row['lost']:>4}"
+        )
+    if test_set:
+        print(
+            "  This is the test set. Pick the threshold on the dev split "
+            "(--dataset-csv data/banking77_split.csv --split dev) and only "
+            "check it here."
+        )
+    if retry:
+        print(f"  {retry} failed calls to retry: rerun both targets first")
     return 0
 
 
@@ -616,6 +710,22 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("large", type=Path)
     o.add_argument("--out", type=Path)
 
+    e = sub.add_parser(
+        "escalation",
+        help="replay the gateway's low-confidence escalation at several thresholds",
+    )
+    e.add_argument("small", type=Path)
+    e.add_argument("large", type=Path)
+    e.add_argument(
+        "--thresholds",
+        type=parse_thresholds,
+        default=list(DEFAULT_THRESHOLDS),
+        help="comma-separated, 0 to 1 (default: "
+        + ",".join(f"{v:g}" for v in DEFAULT_THRESHOLDS)
+        + ")",
+    )
+    e.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.command == "run":
         if args.split and not args.dataset_csv:
@@ -627,6 +737,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(run(args))
     if args.command == "score":
         return cmd_score(args)
+    if args.command == "escalation":
+        return cmd_escalation(args)
     return cmd_oracle(args)
 
 
