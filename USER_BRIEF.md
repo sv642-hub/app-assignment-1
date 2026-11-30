@@ -2,7 +2,7 @@
 
 **Who is the user?** You are an AI engineer running a support assistant on a small team. You want each request sent to the cheapest capable model, and problems caught early. You play two roles: a bank customer in Chat, then the engineer in Show details and Health.
 
-**Where should you go?** Application: http://149.165.149.191:8080. README: https://github.com/sv642-hub/app-assignment-1#readme
+**Where should you go?** Application: http://149.165.149.191:8080. (When the instance moves to HTTPS with `SITE_ADDRESS`, port 8080 stops answering and this link must change to the https address in the same step.) README: https://github.com/sv642-hub/app-assignment-1#readme
 
 **How should you get started?** (1) In Chat, send three or four banking questions, such as "My card has not arrived." Include one vague message and one that is not about banking. (2) For each reply, click Show details and read the trace: the route (standard or complex), the intent, the reply source and the format check. (3) Open Health and find which model has the most recent calls (the "last N" on its card) and whether either one was disabled. (4) Optional: open http://149.165.149.191:8080/docs and send one request through the API.
 

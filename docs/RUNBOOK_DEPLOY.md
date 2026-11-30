@@ -1,12 +1,16 @@
 # Runbook: HTTPS, deploy, rollback, backup, restore
 
-The scripts live in `deploy/`. Run them on the CPU instance, from the checkout. Settings go in `env/deploy.env` (template: `env/deploy.env.example`). Nothing here has been run on the instance yet; the "you should see" lines say what a good run prints.
+The scripts live in `deploy/`. Run them on the CPU instance, from the checkout. Settings go in `env/deploy.env` (template: `env/deploy.env.example`). The "you should see" lines say what a good run prints. What was rehearsed on the instance is under Rehearsal results at the end.
 
 ## One-time setup
 
 1. The public DNS name is the one you set as `SITE_ADDRESS` (the CPU gateway instance, not the GPU host). Check it resolves to the gateway's public IP, and open ports 80 and 443 in the Jetstream2 security group. Nothing else needs to be open to the internet except SSH.
 2. `cp env/deploy.env.example env/deploy.env`, then set `SITE_ADDRESS` to the real DNS name and, if you want an off-instance copy, `BACKUP_REMOTE=user@GPU_PRIVATE_IP:backups` (the GPU host over the private network; its address is in `docs/DEPLOYMENT.md` terms, not in this repo). On that host run `mkdir -p ~/backups`, and make sure the CPU instance's key can ssh there; if it needs a specific key, set `BACKUP_SCP_OPTS=-i ~/.ssh/<key>`. While that host is shelved the copy fails with a warning and the deploy goes on with the local backup.
-3. Check the stack file: `SITE_ADDRESS=<name> IMAGE_TAG=x docker compose -f compose.yml -f compose.https.yml -f compose.release.yml config | grep -A6 ports:`. You should see only `80` and `443`.
+3. Check the stack file: `SITE_ADDRESS=<name> IMAGE_TAG=x docker compose -f compose.yml -f compose.https.yml -f compose.release.yml config | grep -E 'target:|published:|protocol:'`. You should see only 80 and 443 (TCP), and 443 over UDP for HTTP/3. Open UDP 443 in the security group too, or browsers fall back to TCP, which still works.
+
+**Setting `SITE_ADDRESS` ends `:8080`.** The HTTPS override publishes only 80 and 443, so the old `http://<ip>:8080` link stops working the moment the stack is recreated. Change the testers' link in `USER_BRIEF.md` in the same step, and tell the testers.
+
+**The first deploy has no automatic rollback.** Rollback needs a previous version, and the first deploy has none. A failed first deploy leaves the new stack as it is (see the command below to go back to the local build).
 
 ## Before relying on HTTPS (check once on Jetstream2)
 
@@ -33,7 +37,7 @@ You should see: a pre-deploy backup path, the two image digests, `OK: 1.0.0 is r
 
 On the very first deploy there is no previous version to go back to. If it fails, start the locally built images again, as long as they have not been pruned: `docker compose -p app-assignment-1 up -d --wait --no-build --pull never` from the checkout.
 
-If the new version does not become healthy, answer 200 on `/v1/ready`, or fail the golden set (`scripts/e2e_check.py`), the script puts the previous version back and exits non-zero. `--no-golden` skips the golden set (with real Jev it sends paid calls).
+If the new version does not become healthy, answer 200 on `/v1/ready`, or fail the golden set (`scripts/e2e_check.py`), the script puts the previous version back and exits non-zero. A release that never answers `/v1/ready` is given 45 s after its containers are healthy (`READY_WAIT`), and the log says `reason=ready`; `reason=start` means the containers did not come up healthy. `--no-golden` skips the golden set (with real Jev it sends paid calls).
 
 ## Roll back
 
@@ -53,7 +57,7 @@ It is the same script, so the same checks run. The database is not rolled back: 
 deploy/backup.sh
 ```
 
-You should see `Checked: pg_restore reads the whole archive`, then the file path. The file is mode 600 in `~/backups`, copied to `BACKUP_REMOTE` with scp (a warning says so when that is unset or the copy fails), and the newest 14 are kept. A deploy takes one itself.
+You should see `Checked: pg_restore reads the whole archive`, then the file path. The file is mode 600 in `~/backups`, copied to `BACKUP_REMOTE` with scp (a warning says so when that is unset or the copy fails), and the newest 14 are kept. A deploy takes one itself. Safety backups (`-pre-deploy`, `-pre-restore`) are counted apart (`BACKUP_SAFETY_KEEP`, default 14), so retried deploys never push out your manual backups.
 
 ### Copy the latest backup to your Mac (before the demo)
 
@@ -79,7 +83,7 @@ You should see the row count of each table and `OK: the backup restores`. To rep
 deploy/restore.sh ~/backups/gateway-<time>.dump --yes
 ```
 
-It stops the gateway, takes a safety backup (`-pre-restore`; if that fails the gateway starts again and nothing is restored), replaces every table in one transaction (tables a newer release added are dropped, so an older backup restores cleanly), starts the stack, waits for `/v1/ready` and prints the row counts. If the restore fails, the old data is untouched. If the restore works but the gateway does not become ready, the script puts the safety backup back, waits for ready again, and exits with an error naming both files.
+It stops the gateway, takes a safety backup (`-pre-restore`; if that fails the gateway starts again and nothing is restored), replaces every table in one transaction (tables, views, sequences, functions and types a newer release added are dropped, so an older backup restores cleanly), starts the stack, waits for `/v1/ready` and prints the row counts. If the restore fails, the old data is untouched. If the restore works but the gateway does not become ready, the script puts the safety backup back, waits for ready again, and exits with an error naming both files.
 
 ## Check readiness
 
@@ -88,3 +92,14 @@ curl -fsS https://<name>/v1/ready
 ```
 
 200 with `"status":"ready"` when the database answers and at least one model is reachable. 503 otherwise; the body says which one.
+
+## Rehearsal results (2026-11-30)
+
+Run on the CPU instance against a separate mock stack, not the testers' stack. The images came from a loopback registry on the instance, because the GHCR images do not exist until #155 publishes them. So the GHCR pull itself is not tested.
+
+- HTTPS: a Let's Encrypt certificate for the team-3 name, and HTTP answers 308 to HTTPS.
+- `deploy.sh`: the golden set passed 47/47 over HTTPS. A manual rollback, an automatic rollback, the deploy lock and an offline rollback (images already local) all worked. `start.sh` brought the stack up at boot.
+- Reboot: HTTPS was back in 43 s. The testers' stack was back in 46 s with all 326 requests intact. That 46 s was the testers' downtime that day.
+- Backups: dumps cut at 6 different points were all refused. A backup from an older schema restored cleanly, and the safety fallback worked.
+- Found and fixed after the rehearsal: restore did not drop functions or types; safety backups counted toward `BACKUP_KEEP`; a release that never answered `/v1/ready` was logged `reason=start` and left the site not ready for 143 s before rollback; UDP 443 was not published although Caddy advertises HTTP/3.
+- Not tested: the pull from GHCR, a first deploy on a clean host, and the off-instance copy to a shelved host.

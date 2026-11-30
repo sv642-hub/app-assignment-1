@@ -307,7 +307,7 @@ def test_a_failed_golden_set_rolls_back_too(env):
 def test_not_ready_counts_as_a_failure(env):
     result = run("deploy.sh", env, "1.0.0", FAKE_NOT_READY="1", READY_WAIT="3")
     assert result.returncode != 0
-    assert "reason=start" in deploy_log(env)[0]
+    assert "reason=ready" in deploy_log(env)[0]
     assert state(env, "current") == ""
 
 
@@ -702,7 +702,7 @@ def test_https_override_publishes_only_80_and_443():
     text = (ROOT / "compose.https.yml").read_text()
     assert "ports: !override" in text
     proxy = _load("compose.https.yml")["services"]["proxy"]
-    assert proxy["ports"] == ["80:80", "443:443"]
+    assert proxy["ports"] == ["80:80", "443:443", "443:443/udp"]
     # Certificates must survive a container recreate.
     assert "caddy-data:/data" in proxy["volumes"]
     assert "caddy-data" in _load("compose.https.yml")["volumes"]
@@ -821,3 +821,34 @@ def test_start_script_needs_a_known_action(env):
 def test_deploy_env_example_documents_the_extra_files_and_key_file():
     text = (ROOT / "env/deploy.env.example").read_text()
     assert "COMPOSE_EXTRA_FILES" in text and "VLLM_KEY_FILE" in text
+
+
+def test_safety_backups_are_pruned_apart_from_manual_ones(env):
+    backups = Path(env["BACKUP_DIR"])
+    backups.mkdir()
+    manual = []
+    for n in range(3):
+        f = backups / f"gateway-2020010{n}T000000Z.dump"
+        f.write_text("x")
+        os.utime(f, (1_000_000 + n, 1_000_000 + n))
+        manual.append(f)
+    for n in range(5):
+        f = backups / f"gateway-2020020{n}T000000Z-pre-deploy.dump"
+        f.write_text("x")
+        os.utime(f, (2_000_000 + n, 2_000_000 + n))
+    result = run(
+        "backup.sh",
+        env,
+        "--label",
+        "pre-deploy",
+        BACKUP_KEEP="3",
+        BACKUP_SAFETY_KEEP="2",
+    )
+    assert result.returncode == 0, result.stderr
+    assert all(f.exists() for f in manual)
+    assert len(list(backups.glob("gateway-*-pre-deploy.dump"))) == 2
+
+
+def test_restore_drops_functions_and_types_too():
+    script = (ROOT / "deploy/restore.sh").read_text()
+    assert "pg_proc" in script and "DROP TYPE" in script

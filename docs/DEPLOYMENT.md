@@ -45,6 +45,11 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 
 Newest first. Times are UTC.
 
+### 2026-11-30
+
+- **CPU: deploy rehearsal on a separate mock stack** (#154; results in `docs/RUNBOOK_DEPLOY.md`, Rehearsal results). The images came from a loopback registry, since GHCR images do not exist until #155. The reboot in the test took the testers' stack down for about 46 s; all 326 requests were still there afterwards.
+- **CPU: two new backups in `~/backups/`** from the rehearsal (a manual one and the pre-restore safety backup). The testers' stack still serves on port 8080; `SITE_ADDRESS` is not set there.
+
 ### 2026-11-28
 
 - **CPU: checkout pulled to `main` at `50c8f57`, no rebuild.** It brings #140–#143, which change only scripts, tests and docs, so the running images are unchanged.

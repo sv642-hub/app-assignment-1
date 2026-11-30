@@ -16,7 +16,8 @@
 #      deploy stops before anything changes.
 #   2. Pulls the gateway and proxy images and records each one's digest.
 #   3. Starts the stack with those images and waits for it to be healthy.
-#   4. Waits for GET /v1/ready (database and a model reachable).
+#   4. Waits up to READY_WAIT seconds (default 45) for GET /v1/ready (database and
+#      a model reachable); the log says reason=ready if it never answers.
 #   5. Runs the golden set: scripts/e2e_check.py against the public address.
 #      With real Jev that sends paid calls; --no-golden skips it.
 #   6. Writes one line to the deploy log and remembers the version.
@@ -75,12 +76,18 @@ pull_and_record() {
     printf '%s' "${out% }"
 }
 
-# Start a tag and wait until it is ready. Returns non-zero on failure.
+# Start a tag and wait until it is ready. Returns non-zero on failure and sets
+# fail_step to start (the containers did not come up healthy) or ready (they did,
+# but /v1/ready never answered 200). Once the containers are healthy, ready
+# should follow within seconds, so READY_WAIT defaults to 45 s: a release that
+# never answers is rolled back quickly instead of leaving the site down.
+fail_step=""
 start_and_wait() {
     local tag=$1
+    fail_step=""
     IMAGE_TAG=$tag compose up -d --wait --wait-timeout "${DEPLOY_WAIT:-300}" \
-        --no-build --pull never || return 1
-    wait_ready "${READY_WAIT:-120}"
+        --no-build --pull never || { fail_step=start; return 1; }
+    wait_ready "${READY_WAIT:-45}" || { fail_step=ready; return 1; }
 }
 
 # The golden set sends 7 chats, under the rate limit's burst of 30, so the
@@ -136,7 +143,7 @@ say "Digests: $digests"
 # 3-5. Start, ready, golden set.
 reason=""
 if ! start_and_wait "$version"; then
-    reason=start
+    reason=$fail_step
 elif ! golden_check; then
     reason=golden
 fi

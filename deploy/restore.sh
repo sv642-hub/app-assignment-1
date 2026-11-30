@@ -85,19 +85,36 @@ fi
 say "Safety backup: $safety"
 
 # Replace the live tables with the contents of a dump, in one transaction: first
-# drop every table, view and sequence in the public schema, then load the dump.
+# drop every table, view, sequence, function and type in the public schema, then
+# load the dump.
 # Dropping first matters. pg_restore --clean only drops what the dump contains,
 # so restoring an older backup over a newer database left the newer tables
 # behind; the gateway then crashed on its first migration ("relation ... already
 # exists") and the restore looked successful. The schema itself (and the grants
 # on it) stays, and one failing statement rolls the whole thing back.
+# Objects that belong to a table (owned sequences, indexes) or to an extension
+# go with their owner and are skipped. Functions and types go last, after the
+# tables that may use them; a table's own row type goes with the table.
 DROP_ALL_SQL='DO $do$ DECLARE r record; BEGIN
   FOR r IN SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
            WHERE n.nspname = $$public$$ AND c.relkind IN ($$r$$, $$p$$, $$v$$, $$m$$, $$S$$)
-           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype IN ($$a$$, $$i$$)) LOOP
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype IN ($$a$$, $$i$$, $$e$$)) LOOP
     EXECUTE format($$DROP %s IF EXISTS public.%I CASCADE$$,
       CASE r.relkind WHEN $$v$$ THEN $$VIEW$$ WHEN $$m$$ THEN $$MATERIALIZED VIEW$$
                      WHEN $$S$$ THEN $$SEQUENCE$$ ELSE $$TABLE$$ END, r.relname);
+  END LOOP;
+  FOR r IN SELECT p.oid::regprocedure::text AS sig, p.prokind FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = $$public$$ AND p.prokind IN ($$f$$, $$p$$, $$a$$)
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = $$e$$) LOOP
+    EXECUTE format($$DROP %s IF EXISTS %s CASCADE$$,
+      CASE r.prokind WHEN $$p$$ THEN $$PROCEDURE$$ WHEN $$a$$ THEN $$AGGREGATE$$ ELSE $$FUNCTION$$ END, r.sig);
+  END LOOP;
+  FOR r IN SELECT t.oid::regtype::text AS name FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+           WHERE n.nspname = $$public$$
+           AND (t.typtype IN ($$e$$, $$d$$, $$r$$, $$m$$)
+                OR (t.typtype = $$c$$ AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = $$c$$)))
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = t.oid AND d.deptype = $$e$$) LOOP
+    EXECUTE format($$DROP TYPE IF EXISTS %s CASCADE$$, r.name);
   END LOOP; END $do$;'
 # pg_restore writes the dump's SQL to a temp file first and its exit status is
 # checked; only then does psql run the drop and the SQL in one transaction.

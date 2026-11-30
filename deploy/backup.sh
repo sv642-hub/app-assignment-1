@@ -68,10 +68,21 @@ else
     copied=no
 fi
 
-# Keep the newest BACKUP_KEEP files.
+# Prune each kind on its own. Safety backups (labels pre-deploy and pre-restore,
+# taken by deploy.sh and restore.sh) keep the newest BACKUP_SAFETY_KEEP; every
+# other backup keeps the newest BACKUP_KEEP. Counted apart, a run of retried
+# deploys cannot push out the manual backups you took on purpose.
 # shellcheck disable=SC2012
-ls -1t "$BACKUP_DIR"/gateway-*.dump 2>/dev/null | tail -n +"$((BACKUP_KEEP + 1))" |
-    while read -r old; do rm -f -- "$old"; done
+prune() { # prune KEEP FILE...   (FILE... newest first)
+    local keep=$1
+    shift
+    [ "$#" -gt "$keep" ] && printf '%s\n' "${@:$((keep + 1))}" | while read -r old; do rm -f -- "$old"; done
+    return 0
+}
+mapfile -t safety < <(ls -1t "$BACKUP_DIR"/gateway-*-pre-deploy.dump "$BACKUP_DIR"/gateway-*-pre-restore.dump 2>/dev/null)
+mapfile -t regular < <(ls -1t "$BACKUP_DIR"/gateway-*.dump 2>/dev/null | grep -v -e '-pre-deploy\.dump$' -e '-pre-restore\.dump$' || true)
+prune "$BACKUP_SAFETY_KEEP" ${safety[@]+"${safety[@]}"}
+prune "$BACKUP_KEEP" ${regular[@]+"${regular[@]}"}
 
 log_line "action=backup file=$(basename "$file") copied_off_instance=$copied result=ok"
 say "$file"
