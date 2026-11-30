@@ -23,8 +23,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from app_assignment_1.config import PUBLIC_DATABASE_PASSWORD, Settings
 from app_assignment_1.records import JevAssessment, ReplyCheck
-from app_assignment_1.release import Release
 from app_assignment_1.schemas import (
+    CANARY_ACTIONS,
     KEPT_REASON_MARKER,
     ChatResponse,
     Intervention,
@@ -35,15 +35,13 @@ from app_assignment_1.schemas import (
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 INTERVENTION_LIMIT = 50
-RELEASE_LIMIT = 50
 RELEASE_EVENT_LIMIT = 200
 # Any fixed number works; it only has to be the same for every gateway process.
 MIGRATION_LOCK = 670001
 
 
 class Store(Protocol):
-    """Request history, Jev assessments, the controller's intervention log
-    and the canary release history.
+    """Request history, Jev assessments and the controller's intervention log.
 
     The semantic monitor will add the methods that read Jev assessments. The
     backend response records will get their own methods and migration once
@@ -77,15 +75,6 @@ class Store(Protocol):
 
     async def recent_interventions(self, limit: int) -> list[Intervention]:
         """The last `limit` interventions, oldest first."""
-        ...
-
-    async def save_release(self, release: Release) -> None:
-        """Add a release change to the history."""
-        ...
-
-    async def recent_releases(self, limit: int) -> list[Release]:
-        """The last `limit` release changes, newest first. The first one is
-        the release in effect."""
         ...
 
     async def latest_interventions(self, actions: Sequence[str]) -> list[Intervention]:
@@ -141,8 +130,6 @@ class MemoryStore:
         self.limit = limit
         self.requests: OrderedDict[UUID, ChatResponse] = OrderedDict()
         self.interventions: deque[Intervention] = deque(maxlen=intervention_limit)
-        # The newest is always kept, so the release in effect is never lost.
-        self.releases: deque[Release] = deque(maxlen=RELEASE_LIMIT)
         # Two per request, so this keeps about as many calls as requests.
         self.jev_assessments: deque[JevAssessment] = deque(maxlen=2 * limit)
         self.reply_checks: deque[ReplyCheck] = deque(maxlen=limit)
@@ -186,12 +173,6 @@ class MemoryStore:
 
     async def recent_interventions(self, limit: int) -> list[Intervention]:
         return list(self.interventions)[-limit:] if limit > 0 else []
-
-    async def save_release(self, release: Release) -> None:
-        self.releases.append(release)
-
-    async def recent_releases(self, limit: int) -> list[Release]:
-        return list(self.releases)[::-1][:limit] if limit > 0 else []
 
     async def latest_interventions(self, actions: Sequence[str]) -> list[Intervention]:
         latest: dict[tuple[str, str], int] = {}
@@ -433,44 +414,6 @@ class PostgresStore:
             for at, backend, action, reason in rows
         ]
 
-    async def save_release(self, release: Release) -> None:
-        async with self.pool.connection() as conn:
-            await conn.execute(
-                """
-                INSERT INTO releases
-                    (changed_at, stable, canary, canary_percent, reason)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (
-                    release.changed_at,
-                    release.stable,
-                    release.canary,
-                    release.canary_percent,
-                    release.reason,
-                ),
-            )
-
-    async def recent_releases(self, limit: int) -> list[Release]:
-        async with self.pool.connection() as conn:
-            cur = await conn.execute(
-                """
-                SELECT changed_at, stable, canary, canary_percent, reason
-                FROM releases ORDER BY seq DESC LIMIT %s
-                """,
-                (limit,),
-            )
-            rows = await cur.fetchall()
-        return [
-            Release(
-                changed_at=changed_at,
-                stable=stable,
-                canary=canary,
-                canary_percent=percent,
-                reason=reason,
-            )
-            for changed_at, stable, canary, percent, reason in rows
-        ]
-
     async def latest_interventions(self, actions: Sequence[str]) -> list[Intervention]:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -542,8 +485,9 @@ class PostgresStore:
                 await cur.executemany(
                     """
                     INSERT INTO model_releases (at, backend, action, version,
-                        from_version, rollback_target, actor, reason, revision)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        from_version, rollback_target, actor, reason, revision,
+                        canary, canary_percent, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (backend, revision) DO NOTHING
                     RETURNING backend
                     """,
@@ -558,6 +502,9 @@ class PostgresStore:
                             e.actor,
                             e.reason,
                             e.revision,
+                            e.canary,
+                            e.canary_percent,
+                            e.status,
                         )
                         for e in items
                     ],
@@ -608,6 +555,7 @@ class PostgresStore:
                     SELECT 1 FROM model_releases AS k
                     WHERE k.backend = m.backend AND k.revision = m.revision + 1
                       AND k.from_version IS NULL AND position(%s IN k.reason) > 0
+                      AND k.action NOT IN ('canary_set', 'canary_stopped')
                   )
                 ORDER BY m.backend, m.revision DESC
                 """,
@@ -631,13 +579,19 @@ class PostgresStore:
 def _is_kept(event: ReleaseEvent) -> bool:
     """A record of a model keeping its release after an operator change that
     was not confirmed as saved. It has no from_version, which no deploy or
-    rollback lacks, and the operator does not write its reason."""
-    return event.from_version is None and KEPT_REASON_MARKER in event.reason
+    rollback lacks, and the operator does not write its reason. A canary
+    event has no from_version either, but its reason is the operator's, so
+    its action tells it apart."""
+    return (
+        event.from_version is None
+        and event.action not in CANARY_ACTIONS
+        and KEPT_REASON_MARKER in event.reason
+    )
 
 
 RELEASE_COLUMNS = (
     "at, backend, action, version, from_version, rollback_target, actor, reason,"
-    " revision"
+    " revision, canary, canary_percent, status"
 )
 
 

@@ -26,7 +26,6 @@ from pydantic import ValidationError
 from app_assignment_1.api import create_app
 from app_assignment_1.config import PUBLIC_DATABASE_PASSWORD, Settings
 from app_assignment_1.records import JevAssessment, ReplyCheck
-from app_assignment_1.release import Release
 from app_assignment_1.router import MockJevRouter
 from app_assignment_1.schemas import (
     KEPT_REASON_MARKER,
@@ -178,29 +177,6 @@ def test_interventions_keep_order_and_return_the_last(make_store: MakeStore) -> 
             intervention(n) for n in range(3)
         ]
         assert await store.recent_interventions(2) == [intervention(1), intervention(2)]
-
-    run(make_store(), body)
-
-
-def test_releases_read_back_newest_first(make_store: MakeStore) -> None:
-    releases = [
-        Release(
-            stable="v1",
-            canary=None if n == 2 else "v2-chaos",
-            canary_percent=0 if n == 2 else 10 * (n + 1),
-            reason=f"change {n}",
-            changed_at=datetime(2026, 11, 12, 12, n, 0, 123456, tzinfo=UTC),
-        )
-        for n in range(3)
-    ]
-
-    async def body(store: Store) -> None:
-        assert await store.recent_releases(5) == []
-        for item in releases:
-            await store.save_release(item)
-        assert await store.recent_releases(5) == releases[::-1]
-        assert await store.recent_releases(1) == [releases[2]]
-        assert await store.recent_releases(0) == []
 
     run(make_store(), body)
 
@@ -424,10 +400,9 @@ def test_migrations_run_once(postgres_url: str) -> None:
             rows = await cur.fetchall()
         # Every file in migrations/, in order, so a new migration needs no edit.
         files = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
-        assert files[:3] == [
+        assert files[:2] == [
             "001_requests_and_interventions.sql",
             "002_jev_assessments.sql",
-            "003_releases.sql",
         ]
         assert first == files
         assert second == []
@@ -750,6 +725,49 @@ def test_latest_release_changes_skip_confirmations_and_kept_records(
         await store.save_release_events(filler)
         changes = await store.latest_release_changes()
         assert [e for e in changes if e.backend == small] == [deploy]
+
+    run(make_store(), body)
+
+
+def test_canary_events_read_back_and_are_not_release_changes(
+    make_store: MakeStore,
+) -> None:
+    small = "qwen3-1.7b"
+    deploy = release_event(0, small, "deployed", "v2-good")
+    canary = ReleaseEvent(
+        at=datetime(2026, 11, 23, 12, 1, tzinfo=UTC),
+        backend=small,
+        action="canary_set",
+        version="v2-good",
+        rollback_target="base",
+        actor="operator",
+        # An operator reason that happens to hold the kept marker.
+        reason=f"try v3; {KEPT_REASON_MARKER}",
+        revision=2,
+        canary="v3",
+        canary_percent=10,
+        status="stable",
+    )
+    stop = canary.model_copy(
+        update={
+            "action": "canary_stopped",
+            "actor": "controller",
+            "reason": "canary v3 kept failing",
+            "revision": 3,
+            "canary": None,
+            "canary_percent": 0,
+        }
+    )
+
+    async def body(store: Store) -> None:
+        await store.save_release_events([deploy, canary])
+        assert await store.latest_release_events() == [canary]
+        await store.save_release_events([stop])
+        assert await store.recent_release_events(10) == [deploy, canary, stop]
+        assert await store.latest_release_events() == [stop]
+        # A canary change leaves the model's version alone, so the deploy is
+        # still its newest release change, and is not voided as kept.
+        assert await store.latest_release_changes() == [deploy]
 
     run(make_store(), body)
 

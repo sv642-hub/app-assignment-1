@@ -23,15 +23,7 @@ from app_assignment_1.metrics import GatewayMetrics
 from app_assignment_1.monitor import RESTORE_ACTIONS, SEMANTIC_REASON, Controller
 from app_assignment_1.no_match import no_match_reply
 from app_assignment_1.records import JevAssessment, ReplyCheck, check_call
-from app_assignment_1.release import (
-    CanaryGuard,
-    Release,
-    ReleaseChange,
-    ReleaseSource,
-    VersionConfig,
-    load_versions,
-    pick_version,
-)
+from app_assignment_1.release import CanaryGuard, canary_bucket
 from app_assignment_1.releases import Releases, load_catalog
 from app_assignment_1.router import (
     JevAnswer,
@@ -42,6 +34,7 @@ from app_assignment_1.router import (
     RuleRouter,
 )
 from app_assignment_1.schemas import (
+    CANARY_ACTIONS,
     KEPT_REASON_MARKER,
     BackendConfig,
     BackendErrorCode,
@@ -93,15 +86,6 @@ def check_reply(reply: str) -> list[str]:
 
 class BackendUnavailable(Exception):
     """No configured backend is available or able to answer."""
-
-
-class CanaryNotSaved(Exception):
-    """The store did not save a release change, so it was not applied."""
-
-
-class CanaryOutcomeUnknown(Exception):
-    """A release save failed and the store could not be read to check it. The
-    change may have been saved; the gateway reloads on the next chance."""
 
 
 class DeadlineExceeded(BackendUnavailable):
@@ -281,56 +265,34 @@ class Gateway:
         self.labels = load_labels(settings.labels_path)
         if not set(self.cards) <= self.labels.names:
             raise ValueError("Every intent with a policy card must be a label")
-        # One backend pair per config version (release.py).
-        self.version_backends: dict[str, list[Backend]] = {}
         if backends is None:
-            self.versions = load_versions(settings.versions_path)
-            for version in self.versions:
-                path = version.backends_path or settings.backends_path
-                configs = TypeAdapter(list[BackendConfig]).validate_json(
-                    path.read_text()
-                )
-                self.version_backends[version.id] = [
-                    MockBackend(c, intents, self.cards) for c in configs
-                ]
-        else:
-            # Backends passed in (tests) are the only version.
-            self.versions = [
-                VersionConfig(
-                    id=settings.stable_version,
-                    description="Backends passed to the gateway.",
-                )
-            ]
-            self.version_backends[settings.stable_version] = list(backends)
+            configs = TypeAdapter(list[BackendConfig]).validate_json(
+                settings.backends_path.read_text()
+            )
+            backends = [MockBackend(c, intents, self.cards) for c in configs]
+        # The stable backends. A model's canary is a copy with another config
+        # (Releases.canary_backends).
+        self.backends = list(backends)
         expected = {("standard", "qwen3-1.7b"), ("complex", "qwen3-4b")}
-        for pair in self.version_backends.values():
-            if (
-                len(pair) != 2
-                or {(b.config.route, b.config.name) for b in pair} != expected
-            ):
-                raise ValueError(
-                    "Configure exactly one standard 1.7b and one complex 4b backend"
-                )
+        if (
+            len(self.backends) != 2
+            or {(b.config.route, b.config.name) for b in self.backends} != expected
+        ):
+            raise ValueError(
+                "Configure exactly one standard 1.7b and one complex 4b backend"
+            )
         # Usage, the monitor and the controller count per model name, so they
         # only see stable traffic: canary requests are left out (see
-        # `canary_guard`). A bad canary cannot disable or roll back the model
-        # that stable traffic depends on. Every version has the same two model
-        # names (checked above).
-        pair = next(iter(self.version_backends.values()))
+        # `canary_guards`). A bad canary cannot disable or roll back the model
+        # that stable traffic depends on.
         self.usage = {
             b.config.name: ModelUsage(
                 name=b.config.name, attempted_calls=0, completed_calls=0, failed_calls=0
             )
-            for b in pair
+            for b in self.backends
         }
-        self.controller = Controller((b.config.name for b in pair), settings, clock)
-        self.release = self.check_release(
-            ReleaseChange(
-                stable=settings.stable_version,
-                canary=settings.canary_version,
-                canary_percent=settings.canary_percent,
-                reason="Initial release from settings",
-            )
+        self.controller = Controller(
+            (b.config.name for b in self.backends), settings, clock
         )
         self.semantic = SemanticMonitor(
             (b.config.name for b in self.backends), settings
@@ -356,15 +318,16 @@ class Gateway:
         # Whether the saved releases have been read. Until then the revision
         # counter is unknown, so operator release changes are refused.
         self.releases_loaded = False
-        self.release_source: ReleaseSource = "settings"
-        self.canary_lock = asyncio.Lock()
-        # The canary's own failure window. When it trips, only the canary is
-        # rolled back; the controller never sees these requests.
-        self.canary_guard = CanaryGuard(
-            settings.monitor_window,
-            settings.monitor_min_samples,
-            settings.monitor_failure_threshold,
-        )
+        # Each model's canary failure window. When it trips, only the canary
+        # is stopped; the controller never sees canary requests.
+        self.canary_guards = {
+            b.config.name: CanaryGuard(
+                settings.monitor_window,
+                settings.monitor_min_samples,
+                settings.monitor_failure_threshold,
+            )
+            for b in self.backends
+        }
 
         self.metrics = GatewayMetrics(self)
         self.controller.on_detect.append(
@@ -373,116 +336,13 @@ class Gateway:
             ).observe(seconds)
         )
 
-    @property
-    def backends(self) -> list[Backend]:
-        """The stable version's backends: what /v1/health reports."""
-        return self.version_backends[self.release.stable]
-
-    def check_versions(self, change: ReleaseChange) -> None:
-        """Raise ValueError if the change names a version not configured."""
-        for version in (change.stable, change.canary):
-            if version is not None and version not in self.version_backends:
-                raise ValueError(f"Unknown version: {version}")
-
-    def check_release(self, change: ReleaseChange) -> Release:
-        """A release for `change`, in effect from now."""
-        self.check_versions(change)
-        return Release(**change.model_dump(), changed_at=datetime.now(UTC))
-
-    async def _latest_saved_release(self) -> list[Release]:
-        return await asyncio.wait_for(self.store.recent_releases(1), self.store_timeout)
-
-    async def load_release(self) -> None:
-        """Use the store's latest release, if it has one this gateway can run.
-
-        Call after the store is open. If the store cannot be read, the release
-        from settings stays in effect and `release_source` says so, so the
-        operator can see that a saved release (a rollback, say) may be
-        waiting. `ensure_release_loaded` retries.
-        """
-        try:
-            saved = await self._latest_saved_release()
-        except Exception as exc:
-            logger.warning("Could not load the release ({})", type(exc).__name__)
-            self.release_source = "settings_store_unreadable"
-            return
-        if not saved:
-            self.release_source = "settings"
-            return
-        try:
-            self.check_versions(saved[0])
-        except ValueError:
-            logger.warning(
-                "The saved release names a version that is not configured; "
-                "using the release from settings"
-            )
-            self.release_source = "settings"
-            return
-        self.release = saved[0]
-        self.release_source = "store"
-
-    async def ensure_release_loaded(self) -> None:
-        """Retry the load if the store could not be read before."""
-        if self.release_source != "settings_store_unreadable":
-            return
-        async with self.canary_lock:
-            if self.release_source == "settings_store_unreadable":
-                await self.load_release()
-
-    async def set_release(self, change: ReleaseChange) -> Release:
-        """Save a release change, then apply it. A change that is not saved
-        is not applied, so a restart cannot undo it silently.
-
-        A failed save may still have been committed (a timeout after the
-        database wrote the row), so the latest saved release is read back
-        before reporting failure.
-
-        A cancel, such as a client disconnect, waits for the save and the
-        apply to finish, then passes on. Otherwise a cancel after the store
-        wrote the row would leave this gateway on the old release while a
-        restart loads the new one.
-        """
-        async with self.canary_lock:
-            return await self._set_release_locked(change)
-
-    async def _set_release_locked(self, change: ReleaseChange) -> Release:
-        """set_release, for a caller that holds canary_lock."""
-        # Stamped inside the lock, so saved order matches changed_at.
-        release = self.check_release(change)
-        await self._finish(self._save_and_apply(release), hold=True)
-        return release
-
-    async def _save_and_apply(self, release: Release) -> None:
-        try:
-            await asyncio.wait_for(self.store.save_release(release), self.store_timeout)
-        except Exception as exc:
-            logger.warning("Could not save release ({})", type(exc).__name__)
-            try:
-                latest = await self._latest_saved_release()
-            except Exception as read_exc:
-                logger.warning(
-                    "Could not check the release save ({})",
-                    type(read_exc).__name__,
-                )
-                self.release_source = "settings_store_unreadable"
-                raise CanaryOutcomeUnknown from None
-            if latest != [release]:
-                raise CanaryNotSaved from None
-            logger.info("The release was saved despite the error")
-        self.release = release
-        self.release_source = "store"
-        self.canary_guard.reset()
-        logger.info(
-            "Release changed: stable {}, canary {} at {}%",
-            release.stable,
-            release.canary,
-            release.canary_percent,
-        )
-
     def _release_changed(self, event: ReleaseEvent) -> None:
         """A model now serves another version: its monitor windows describe
-        the old one, so both start again. A deploy starts the watch."""
-        if event.action == "confirmed":
+        the old one, so both start again. A deploy starts the watch. Any
+        change starts the model's canary window again; a canary change leaves
+        the rest alone, since stable traffic still gets the same version."""
+        self.canary_guards[event.backend].reset()
+        if event.action in ("confirmed", *CANARY_ACTIONS):
             return
         if event.action == "deployed":
             self.controller.watch(event.backend)
@@ -622,6 +482,25 @@ class Gateway:
         )
         return self.releases.state[name].model_copy()
 
+    async def set_canary(
+        self, name: BackendName, version: str, percent: int, reason: str
+    ) -> ModelRelease:
+        """Start a canary on a model, or change its share. Raises
+        UnknownVersion, AlreadyServing, Watching, ReleaseNotSaved or
+        ReleaseSaveUnknown."""
+        await self._operator_change(
+            name, lambda: self.releases.plan_canary(name, version, percent, reason)
+        )
+        return self.releases.state[name].model_copy()
+
+    async def stop_canary(self, name: BackendName, reason: str) -> ModelRelease:
+        """End a model's canary. Raises NoCanary, ReleaseNotSaved or
+        ReleaseSaveUnknown."""
+        await self._operator_change(
+            name, lambda: self.releases.plan_canary_stop(name, reason, "operator")
+        )
+        return self.releases.state[name].model_copy()
+
     async def _operator_change(
         self, name: BackendName, plan: Callable[[], ReleaseEvent]
     ) -> None:
@@ -713,11 +592,13 @@ class Gateway:
         raise ReleaseNotSaved
 
     def _keep_release(self, event: ReleaseEvent) -> None:
-        current = self.releases.state[event.backend].version
-        self.releases.kept(
-            event.backend,
-            f"change to {event.version} {KEPT_REASON_MARKER}; kept {current}",
-        )
+        current = self.releases.state[event.backend]
+        if event.action in CANARY_ACTIONS:
+            change = f"canary change to {event.canary or 'none'}"
+            kept = f"canary {current.canary or 'none'}"
+        else:
+            change, kept = f"change to {event.version}", current.version
+        self.releases.kept(event.backend, f"{change} {KEPT_REASON_MARKER}; kept {kept}")
 
     async def _skip_saved_revisions(self) -> None:
         """Move each model's revision counter past what the store holds."""
@@ -1251,7 +1132,7 @@ class Gateway:
         attempt: int,
         action: str | None,
         own_route: bool,
-        canary: bool = False,
+        canary: str | None = None,
         capped: bool = False,
     ) -> tuple[BackendReply | None, str | None, bool, int]:
         """Call one backend within `budget` seconds. Return its reply (None if
@@ -1261,13 +1142,14 @@ class Gateway:
         gets at most attempt_timeout seconds, and running out of that is the
         model's failure, not the deadline's.
 
-        A canary call is not counted in the usage /v1/health reports, which
+        `canary`: the version, when the call goes to the model's canary. A
+        canary call is not counted in the usage /v1/health reports, which
         describes stable traffic, nor by the controller (see _canary_outcome)."""
         name = backend.config.name
         generation = self.releases.generation[name]
         usage = (
             ModelUsage(name=name, attempted_calls=0, completed_calls=0, failed_calls=0)
-            if canary
+            if canary is not None
             else self.usage[name]
         )
         usage.attempted_calls += 1
@@ -1299,9 +1181,9 @@ class Gateway:
                 code,
                 type(exc).__name__,
             )
-            if canary:
+            if canary is not None:
                 # Not the controller's business: only the canary is judged.
-                self._canary_outcome(failed=True)
+                self._canary_outcome(name, canary, failed=True)
                 return None, action, False, generation
             # No await from here to the return: the check and the record see
             # one release state, without holding a lock on the reply path.
@@ -1337,35 +1219,20 @@ class Gateway:
         )
         return generated, action, False, generation
 
-    def _canary_outcome(self, failed: bool) -> None:
-        """Count one canary call. If the canary is failing, roll it back (the
-        stable version keeps serving). No await: the check and the trip see one
-        release state."""
-        canary = self.release.canary
-        if canary is None or not self.canary_guard.record(canary, failed):
+    def _canary_outcome(self, name: BackendName, version: str, failed: bool) -> None:
+        """Count one canary call. If the canary is failing, stop it: the model
+        keeps serving its release to every request. Like the controller's
+        rollbacks, the stop applies at once and is saved with the next
+        interventions. No await: the check and the stop see one release state,
+        so a call that started on an older canary is not counted against a
+        newer one."""
+        if self.releases.state[name].canary != version:
             return
-        change = ReleaseChange(
-            stable=self.release.stable,
-            canary=None,
-            canary_percent=0,
-            reason=f"Automatic rollback: canary {canary} kept failing",
+        if not self.canary_guards[name].record(version, failed):
+            return
+        self.releases.stop_canary(
+            name, version, f"canary {version} kept failing; stopped automatically"
         )
-        logger.warning("Canary {} kept failing; rolling it back", canary)
-        task = asyncio.create_task(self._roll_back_canary(canary, change))
-        self.pending_saves.add(task)
-        task.add_done_callback(self.pending_saves.discard)
-
-    async def _roll_back_canary(self, canary: str, change: ReleaseChange) -> None:
-        try:
-            async with self.canary_lock:
-                # Checked under the lock: an operator change saved while this
-                # waited (a new canary, say) must not be rolled back.
-                if self.release.canary != canary:
-                    return
-                await self._set_release_locked(change)
-        except Exception as exc:
-            logger.warning("Canary rollback failed ({})", type(exc).__name__)
-            self.canary_guard.reset()  # judge the canary again from scratch
 
     def _finish_release_watch(self, backend: Backend) -> None:
         name = backend.config.name
@@ -1458,7 +1325,7 @@ class Gateway:
         own_route: bool,
         jev: list[JevAssessment],
         action: str | None,
-        canary: bool = False,
+        canary: str | None = None,
     ) -> str | None:
         """Feed one reply to the monitors; return the latest controller action."""
         # No await in this block: the generation check, the monitors and the
@@ -1470,10 +1337,11 @@ class Gateway:
         # A canary reply never reaches the monitors or the controller: it says
         # nothing about the model stable traffic uses.
         current = (
-            not canary and self.releases.generation[backend.config.name] == generation
+            canary is None
+            and self.releases.generation[backend.config.name] == generation
         )
-        if canary:
-            self._canary_outcome(failed=bool(format_errors))
+        if canary is not None:
+            self._canary_outcome(backend.config.name, canary, bool(format_errors))
         # The trace reports validation of the original generated reply.
         if current:
             action = (
@@ -1527,8 +1395,19 @@ class Gateway:
         # Created before any provider call, so later records can share it.
         request_id = uuid4()
         start = perf_counter()
-        version_id, canary = pick_version(self.release, request_id)
-        backends = self.version_backends[version_id]
+        # Each model's backend for this request, picked once: a request in
+        # flight keeps its versions while an operator changes a canary.
+        bucket = canary_bucket(request_id)
+        picks = {
+            b.config.name: self.releases.pick(b.config.name, bucket)
+            for b in self.backends
+        }
+        backends = [picks[b.config.name][0] for b in self.backends]
+
+        def canary_of(backend: Backend) -> str | None:
+            _, version, canary = picks[backend.config.name]
+            return version if canary else None
+
         reasons: list[str] = []
         router_name: Literal["mock_jev", "jev", "rule_router"] = (
             "mock_jev" if self.jev_mocked else "jev"
@@ -1626,7 +1505,7 @@ class Gateway:
                     len(tried),
                     action,
                     backend is selected,
-                    canary=canary,
+                    canary=canary_of(backend),
                     capped=self._fallback_left(order, backend),
                 )
                 if generated is not None:
@@ -1655,7 +1534,7 @@ class Gateway:
             backend is selected,
             jev,
             action,
-            canary,
+            canary_of(backend),
         )
         escalation_score: float | None = None
         escalated = False
@@ -1688,7 +1567,7 @@ class Gateway:
                     len(tried),
                     action,
                     large is selected,
-                    canary=canary,
+                    canary=canary_of(large),
                 )
                 if big is None:
                     # Cut short by the deadline is no fault of the large model.
@@ -1703,7 +1582,7 @@ class Gateway:
                         large is selected,
                         jev,
                         action,
-                        canary,
+                        canary_of(large),
                     )
                     if big_shaped.format_errors:
                         outcome = "large_format_failed"
@@ -1717,6 +1596,7 @@ class Gateway:
         intent, reply, facts = shaped.intent, shaped.reply, shaped.facts
         format_errors, uncarded = shaped.format_errors, shaped.uncarded
 
+        _, version_id, canary = picks[backend.config.name]
         mocked = getattr(backend, "mocked", True)
         response = ChatResponse(
             id=request_id,

@@ -1,10 +1,10 @@
-"""Canary releases: the split, the release rules, the API and the store."""
+"""Canary releases: the per-request split (release.py) and each model's
+canary, built on the model releases of releases.py."""
 
-import asyncio
 import json
 import random
-import time
 from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
 
@@ -14,21 +14,26 @@ from pydantic import ValidationError
 
 from app_assignment_1.api import create_app
 from app_assignment_1.config import Settings
-from app_assignment_1.release import (
-    CanaryGuard,
-    Release,
-    ReleaseChange,
-    canary_bucket,
-    load_versions,
-    pick_version,
-)
+from app_assignment_1.release import CanaryGuard, canary_bucket, in_canary
 from app_assignment_1.router import MockJevRouter
+from app_assignment_1.schemas import ReleaseEvent
 from app_assignment_1.service import Gateway
 from app_assignment_1.store import MemoryStore
 
-TOKEN = "test-operator-token-0123"
+TOKEN = "operator-token-for-tests-only-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
-SMALL = "My card has not arrived"  # routed to qwen3-1.7b
+SMALL, LARGE = "qwen3-1.7b", "qwen3-4b"
+STANDARD = "my card has not arrived"  # the small model's route
+COMPLEX = "my card was stolen"  # the large model's route
+CATALOG = {
+    SMALL: {
+        "v2-good": {"description": "Fine", "changes": {"latency_ms": 1}},
+        "v3-good": {"description": "Also fine", "changes": {"latency_ms": 2}},
+        "v2-bad-format": {"description": "Bad", "changes": {"fault_rate": 1}},
+        "v2-outage": {"description": "Down", "changes": {"error_rate": 1}},
+    },
+    LARGE: {"v2-good": {"description": "Fine", "changes": {"latency_ms": 2}}},
+}
 
 
 def ids(count: int, seed: int = 0) -> list[UUID]:
@@ -36,49 +41,74 @@ def ids(count: int, seed: int = 0) -> list[UUID]:
     return [UUID(int=rng.getrandbits(128), version=4) for _ in range(count)]
 
 
-def release(**fields: object) -> Release:
-    values: dict[str, object] = {
-        "stable": "v1",
-        "reason": "test",
-        "changed_at": "2026-11-12T12:00:00Z",
-    }
-    return Release.model_validate(values | fields)
+def make_settings(tmp_path: Path, catalog=None, **overrides: object) -> Settings:
+    backends = json.loads(Path("config/backends.json").read_text())
+    for backend in backends:
+        backend["latency_ms"] = 0
+    path = tmp_path / "backends.json"
+    path.write_text(json.dumps(backends))
+    releases = tmp_path / "releases.json"
+    releases.write_text(json.dumps(CATALOG if catalog is None else catalog))
+    values = {
+        "operator_token": TOKEN,
+        "controller_cooldown_seconds": 30,
+        "monitor_window": 10,
+        "monitor_min_samples": 4,
+        "release_watch_samples": 6,
+        "rate_limit_per_minute": 0,  # the tests send bursts
+    } | overrides
+    return Settings(
+        _env_file=None,
+        backends_path=path,
+        releases_path=releases,
+        **values,  # type: ignore[arg-type]
+    )
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> Settings:
-    """v1 is the normal mock config; v2-chaos corrupts every small-model reply.
-    Both with no simulated latency."""
-    paths = {}
-    for name in ("backends", "backends.chaos"):
-        backends = json.loads(Path(f"config/{name}.json").read_text())
-        for backend in backends:
-            backend["latency_ms"] = 0
-        paths[name] = tmp_path / f"{name}.json"
-        paths[name].write_text(json.dumps(backends))
-    versions = tmp_path / "versions.json"
-    versions.write_text(
-        json.dumps(
-            [
-                {"id": "v1", "description": "Baseline."},
-                {
-                    "id": "v2-chaos",
-                    "description": "Bad release.",
-                    "backends_path": str(paths["backends.chaos"]),
-                },
-            ]
-        )
-    )
-    return Settings(
-        _env_file=None,
-        backends_path=paths["backends"],
-        versions_path=versions,
-        operator_token=TOKEN,
-        rate_limit_per_minute=0,  # the tests send bursts
+def store() -> MemoryStore:
+    return MemoryStore(500)
+
+
+@pytest.fixture
+def client(tmp_path: Path, store: MemoryStore):
+    with TestClient(create_app(make_settings(tmp_path), store=store)) as client:
+        yield client
+
+
+def chat(client: TestClient, message: str = STANDARD):
+    return client.post("/v1/chat", json={"message": message})
+
+
+def health(client: TestClient) -> dict:
+    return client.get("/v1/health").json()
+
+
+def releases(client: TestClient) -> dict[str, dict]:
+    return {r["name"]: r for r in health(client)["releases"]}
+
+
+def canary(client: TestClient, version: str, percent: object, name: str = SMALL):
+    return client.post(
+        f"/v1/operator/models/{name}/canary",
+        json={"version": version, "percent": percent},
+        headers=AUTH,
     )
 
 
-# The split
+def stop(client: TestClient, name: str = SMALL):
+    return client.post(f"/v1/operator/models/{name}/canary/stop", headers=AUTH)
+
+
+def deploy(client: TestClient, version: str, name: str = SMALL):
+    return client.post(
+        f"/v1/operator/models/{name}/release",
+        json={"version": version},
+        headers=AUTH,
+    )
+
+
+# --- the split ---
 
 
 def test_bucket_is_fixed_for_a_request_id():
@@ -107,447 +137,24 @@ def test_known_request_ids_get_known_buckets(request_id: str, bucket: int):
     ("percent", "tolerance"),
     # 20,000 fixed IDs. One standard error is 0.07 points at 1% and 99%, and
     # 0.35 points at 50%; each tolerance is a few of those.
-    [(1, 0.005), (50, 0.015), (99, 0.005)],
+    [(1, 0.005), (10, 0.01), (50, 0.015), (99, 0.005)],
 )
-def test_the_share_matches_the_percent_at_the_edges(percent: int, tolerance: float):
-    current = release(canary="v2", canary_percent=percent)
-    share = sum(pick_version(current, i)[1] for i in ids(20_000, seed=84)) / 20_000
-    assert abs(share - percent / 100) < tolerance
+def test_the_share_matches_the_percent(percent: int, tolerance: float):
+    picked = [in_canary(canary_bucket(i), percent) for i in ids(20_000, seed=84)]
+    assert abs(sum(picked) / 20_000 - percent / 100) < tolerance
 
 
-def test_no_canary_or_zero_percent_sends_everything_to_stable():
-    for current in (release(), release(canary="v2", canary_percent=0)):
-        assert {pick_version(current, i) for i in ids(200)} == {("v1", False)}
-
-
-def test_hundred_percent_sends_everything_to_the_canary():
-    current = release(canary="v2", canary_percent=100)
-    assert {pick_version(current, i) for i in ids(200)} == {("v2", True)}
-
-
-def test_canary_share_is_close_to_the_percent():
-    current = release(canary="v2", canary_percent=10)
-    share = sum(pick_version(current, i)[1] for i in ids(10_000)) / 10_000
-    # 10,000 draws: one standard error is 0.3 points.
-    assert 0.09 < share < 0.11
+def test_no_share_and_full_share():
+    buckets = [canary_bucket(i) for i in ids(200)]
+    assert not any(in_canary(b, 0) for b in buckets)
+    assert all(in_canary(b, 100) for b in buckets)
 
 
 def test_raising_the_percent_only_moves_stable_requests():
-    low = release(canary="v2", canary_percent=10)
-    high = release(canary="v2", canary_percent=30)
     for request_id in ids(2000):
-        if pick_version(low, request_id)[1]:
-            assert pick_version(high, request_id)[1]
-
-
-# Release rules
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"canary_percent": 10},  # no canary
-        {"canary": "v1", "canary_percent": 10},  # canary is stable
-        {"canary": "v2", "canary_percent": 101},
-        {"canary": "v2", "canary_percent": "10"},  # strict int
-        {"canary": "v2", "canary_percent": True},
-        {"stable": "V1"},  # ids are lower case
-        {"stable": "../v1"},
-        {"reason": "   "},
-        {"extra": 1},
-    ],
-)
-def test_invalid_release_changes_are_rejected(fields):
-    with pytest.raises(ValidationError):
-        ReleaseChange.model_validate({"stable": "v1", "reason": "test"} | fields)
-
-
-def test_versions_must_be_unique_and_present(tmp_path: Path):
-    path = tmp_path / "versions.json"
-    path.write_text("[]")
-    with pytest.raises(ValueError, match="at least one"):
-        load_versions(path)
-    path.write_text(json.dumps([{"id": "v1", "description": "a"}] * 2))
-    with pytest.raises(ValueError, match="unique"):
-        load_versions(path)
-
-
-def test_shipped_versions_load():
-    versions = load_versions(Path("config/versions.json"))
-    assert [v.id for v in versions] == ["v1", "v2-chaos"]
-    for version in versions:
-        if version.backends_path is not None:
-            assert version.backends_path.is_file()
-
-
-def test_operator_token_settings():
-    assert Settings(_env_file=None, operator_token="").operator_token is None
-    assert Settings(_env_file=None, canary_version="").canary_version is None
-    with pytest.raises(ValidationError, match="16 characters"):
-        Settings(_env_file=None, operator_token="short")
-
-
-def test_startup_rejects_an_unknown_version(settings: Settings):
-    bad = settings.model_copy(update={"stable_version": "v9"})
-    with pytest.raises(ValueError, match="Unknown version: v9"):
-        Gateway(bad, MockJevRouter(bad.intents_path))
-
-
-def test_canary_from_settings_takes_traffic(settings: Settings):
-    canary = settings.model_copy(
-        update={"canary_version": "v2-chaos", "canary_percent": 100}
-    )
-    with TestClient(create_app(canary)) as client:
-        trace = client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-    assert trace["version_id"] == "v2-chaos"
-    assert trace["canary"] is True
-
-
-# API
-
-
-def test_get_release_shows_the_release_and_versions(settings: Settings):
-    with TestClient(create_app(settings)) as client:
-        body = client.get("/v1/release").json()
-    assert body["current"]["stable"] == "v1"
-    assert body["current"]["canary"] is None
-    assert body["versions"] == [
-        {"id": "v1", "description": "Baseline."},
-        {"id": "v2-chaos", "description": "Bad release."},
-    ]
-    assert body["history"] == []
-
-
-def test_requests_record_the_stable_version(settings: Settings):
-    with TestClient(create_app(settings)) as client:
-        chat = client.post("/v1/chat", json={"message": SMALL}).json()
-        recent = client.get("/v1/health").json()["recent_requests"][0]
-        metrics = client.get("/metrics").text
-    assert chat["trace"]["version_id"] == "v1"
-    assert chat["trace"]["canary"] is False
-    assert recent["version_id"] == "v1"
-    assert recent["canary"] is False
-    assert (
-        'gateway_version_requests_total{format_check="passed",'
-        'model="qwen3-1.7b",role="stable",version="v1"} 1.0' in metrics
-    )
-
-
-def test_changes_need_the_token(settings: Settings):
-    change = {
-        "stable": "v1",
-        "canary": "v2-chaos",
-        "canary_percent": 10,
-        "reason": "try it",
-    }
-    off = settings.model_copy(update={"operator_token": None})
-    with TestClient(create_app(off)) as client:
-        assert client.put("/v1/release", json=change, headers=AUTH).status_code == 403
-    with TestClient(create_app(settings)) as client:
-        assert client.put("/v1/release", json=change).status_code == 401
-        wrong = {"Authorization": "Bearer not-the-token-at-all"}
-        assert client.put("/v1/release", json=change, headers=wrong).status_code == 401
-        assert client.get("/v1/release").json()["current"]["canary"] is None
-
-
-def test_unknown_version_is_a_422(settings: Settings):
-    change = {"stable": "v1", "canary": "v9", "canary_percent": 10, "reason": "x"}
-    with TestClient(create_app(settings)) as client:
-        response = client.put("/v1/release", json=change, headers=AUTH)
-    assert response.status_code == 422
-    assert response.json()["detail"] == "Unknown version: v9"
-
-
-def test_canary_at_full_share_then_rolled_back(settings: Settings):
-    with TestClient(create_app(settings)) as client:
-        start = {
-            "stable": "v1",
-            "canary": "v2-chaos",
-            "canary_percent": 100,
-            "reason": "Canary",
-        }
-        response = client.put("/v1/release", json=start, headers=AUTH)
-        assert response.status_code == 200
-        assert response.json()["canary"] == "v2-chaos"
-        bad = client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-        assert (bad["version_id"], bad["canary"]) == ("v2-chaos", True)
-        assert bad["format_check"] == "failed"  # the chaos config corrupts it
-
-        back = {"stable": "v1", "reason": "Roll back the canary"}
-        assert client.put("/v1/release", json=back, headers=AUTH).status_code == 200
-        good = client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-        assert (good["version_id"], good["canary"]) == ("v1", False)
-        assert good["format_check"] == "passed"
-
-        history = client.get("/v1/release").json()["history"]
-        assert [h["reason"] for h in history] == ["Roll back the canary", "Canary"]
-
-
-def test_promote_makes_the_canary_stable(settings: Settings):
-    with TestClient(create_app(settings)) as client:
-        promote = {"stable": "v2-chaos", "reason": "Promote"}
-        assert client.put("/v1/release", json=promote, headers=AUTH).status_code == 200
-        trace = client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-        health = client.get("/v1/health").json()
-    assert (trace["version_id"], trace["canary"]) == ("v2-chaos", False)
-    # /v1/health shows the stable version's backends.
-    small = next(b for b in health["backends"] if b["name"] == "qwen3-1.7b")
-    assert small["fault_rate"] == 1
-
-
-def test_release_survives_a_restart(settings: Settings):
-    store = MemoryStore(100)
-    change = {
-        "stable": "v1",
-        "canary": "v2-chaos",
-        "canary_percent": 25,
-        "reason": "x",
-    }
-    with TestClient(create_app(settings, store=store)) as client:
-        client.put("/v1/release", json=change, headers=AUTH)
-    with TestClient(create_app(settings, store=store)) as client:
-        current = client.get("/v1/release").json()["current"]
-    assert (current["canary"], current["canary_percent"]) == ("v2-chaos", 25)
-
-
-def test_a_saved_release_with_a_removed_version_is_ignored(
-    settings: Settings, caplog: pytest.LogCaptureFixture
-):
-    store = MemoryStore(100)
-    asyncio.run(store.save_release(release(canary="v9", canary_percent=50)))
-    with TestClient(create_app(settings, store=store)) as client:
-        current = client.get("/v1/release").json()["current"]
-    assert current["canary"] is None
-    assert "not configured" in caplog.text
-
-
-CANARY = {
-    "stable": "v1",
-    "canary": "v2-chaos",
-    "canary_percent": 50,
-    "reason": "x",
-}
-
-
-class FlakyReleaseStore(MemoryStore):
-    """Release reads fail `read_failures` times, then work. Saves can fail
-    before writing, or after writing (a timeout once the row is committed)."""
-
-    def __init__(self, read_failures: int = 0, save: str = "ok") -> None:
-        super().__init__(100)
-        self.read_failures = read_failures
-        self.save = save
-
-    async def save_release(self, release: Release) -> None:
-        if self.save == "fail":
-            raise ConnectionError("database down")
-        await super().save_release(release)
-        if self.save == "commit_then_timeout":
-            raise TimeoutError
-
-    async def recent_releases(self, limit: int) -> list[Release]:
-        if self.read_failures:
-            self.read_failures -= 1
-            raise ConnectionError("database down")
-        return await super().recent_releases(limit)
-
-
-class SlowReleaseStore(MemoryStore):
-    """Writes the release, then holds the save open until `finish` is set,
-    like a commit whose reply is slow to arrive."""
-
-    def __init__(self) -> None:
-        super().__init__(100)
-        self.written = asyncio.Event()
-        self.finish = asyncio.Event()
-
-    async def save_release(self, release: Release) -> None:
-        await super().save_release(release)
-        self.written.set()
-        await self.finish.wait()
-
-
-def test_a_cancel_after_the_store_write_still_applies_the_change(settings: Settings):
-    """A client that disconnects mid-PUT cancels the change. If the row was
-    already written, the running gateway must apply it too, or it keeps the
-    old split while a restart loads the new one."""
-
-    async def main() -> None:
-        store = SlowReleaseStore()
-        gateway = Gateway(settings, MockJevRouter(settings.intents_path), store=store)
-        change = ReleaseChange(
-            stable="v1", canary="v2-chaos", canary_percent=100, reason="Canary"
-        )
-        task = asyncio.create_task(gateway.set_release(change))
-        await store.written.wait()
-        task.cancel()
-        await asyncio.sleep(0)
-        store.finish.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        live = gateway.release
-        assert (live.canary, live.canary_percent) == ("v2-chaos", 100)
-        restarted = Gateway(settings, MockJevRouter(settings.intents_path), store=store)
-        await restarted.load_release()
-        assert restarted.release == live
-
-    asyncio.run(main())
-
-
-def saved_canary_store(read_failures: int) -> FlakyReleaseStore:
-    store = FlakyReleaseStore()
-    asyncio.run(store.save_release(release(canary="v2-chaos", canary_percent=25)))
-    store.read_failures = read_failures
-    return store
-
-
-# Finding 1: a store that cannot be read at startup must not hide a saved
-# release (such as a rollback) behind the settings release.
-
-
-def test_unreadable_store_at_startup_is_shown_then_retried(settings: Settings):
-    with TestClient(create_app(settings, store=saved_canary_store(1))) as client:
-        gateway = client.app.state.gateway
-        assert gateway.release_source == "settings_store_unreadable"
-        assert gateway.release.canary is None
-        body = client.get("/v1/release").json()
-    assert body["source"] == "store"
-    assert (body["current"]["canary"], body["current"]["canary_percent"]) == (
-        "v2-chaos",
-        25,
-    )
-
-
-def test_health_checks_retry_the_release_load(settings: Settings):
-    with TestClient(create_app(settings, store=saved_canary_store(1))) as client:
-        assert client.get("/v1/health").status_code == 200
-        gateway = client.app.state.gateway
-        assert gateway.release_source == "store"
-        assert gateway.release.canary == "v2-chaos"
-
-
-def test_release_source_without_a_saved_release(settings: Settings):
-    with TestClient(create_app(settings)) as client:
-        assert client.get("/v1/release").json()["source"] == "settings"
-        client.put("/v1/release", json=CANARY, headers=AUTH)
-        assert client.get("/v1/release").json()["source"] == "store"
-
-
-def test_a_store_that_stays_unreadable_is_reported(
-    settings: Settings, caplog: pytest.LogCaptureFixture
-):
-    store = FlakyReleaseStore(read_failures=1000)
-    with TestClient(create_app(settings, store=store)) as client:
-        body = client.get("/v1/release").json()
-        # Chat still works on the settings release.
-        assert client.post("/v1/chat", json={"message": SMALL}).status_code == 200
-    assert body["source"] == "settings_store_unreadable"
-    assert body["history"] == []
-    assert "Could not read release history (ConnectionError)" in caplog.text
-    assert "database down" not in caplog.text
-
-
-# Finding 2: a save that fails may still have been committed.
-
-
-def test_a_save_that_committed_before_a_timeout_is_applied(settings: Settings):
-    store = FlakyReleaseStore(save="commit_then_timeout")
-    with TestClient(create_app(settings, store=store)) as client:
-        response = client.put("/v1/release", json=CANARY, headers=AUTH)
-        assert response.status_code == 200
-        assert client.app.state.gateway.release.canary == "v2-chaos"
-        assert client.get("/v1/release").json()["source"] == "store"
-
-
-def test_an_unsaved_change_is_not_applied(
-    settings: Settings, caplog: pytest.LogCaptureFixture
-):
-    store = FlakyReleaseStore(save="fail")
-    with TestClient(create_app(settings, store=store)) as client:
-        response = client.put("/v1/release", json=CANARY, headers=AUTH)
-        assert response.status_code == 503
-        assert response.json()["detail"] == "The release could not be saved"
-        assert client.app.state.gateway.release.canary is None
-        assert client.get("/v1/release").json()["source"] == "settings"
-    assert "Could not save release (ConnectionError)" in caplog.text
-    assert "database down" not in caplog.text
-
-
-def test_an_unknown_save_outcome_is_reported_and_reloaded(
-    settings: Settings, caplog: pytest.LogCaptureFixture
-):
-    store = FlakyReleaseStore(save="fail")
-    with TestClient(create_app(settings, store=store)) as client:
-        store.read_failures = 1  # the check after the failed save
-        response = client.put("/v1/release", json=CANARY, headers=AUTH)
-        assert response.status_code == 503
-        assert "may or may not" in response.json()["detail"]
-        gateway = client.app.state.gateway
-        assert gateway.release.canary is None
-        assert gateway.release_source == "settings_store_unreadable"
-        # The next read finds nothing saved and settles the state.
-        assert client.get("/v1/release").json()["source"] == "settings"
-    assert "Could not check the release save (ConnectionError)" in caplog.text
-
-
-# Finding 3: the token is checked before the body.
-
-
-@pytest.mark.parametrize("body", [{}, {"stable": "../v1"}, "not json"])
-def test_the_token_is_checked_before_the_body(settings: Settings, body: object):
-    off = settings.model_copy(update={"operator_token": None})
-    with TestClient(create_app(off)) as client:
-        response = client.put("/v1/release", json=body, headers=AUTH)
-        assert response.status_code == 403
-        assert "detail" in response.json()
-        assert "loc" not in response.text
-    with TestClient(create_app(settings)) as client:
-        response = client.put("/v1/release", json=body)
-        assert response.status_code == 401
-        assert "loc" not in response.text
-        # With the token, the body is validated as before.
-        assert client.put("/v1/release", json=body, headers=AUTH).status_code == 422
-
-
-@pytest.mark.parametrize(
-    "header",
-    [f"bearer {TOKEN}", f"BEARER {TOKEN}", f"Bearer  {TOKEN} "],
-)
-def test_the_bearer_scheme_is_case_insensitive(settings: Settings, header: str):
-    with TestClient(create_app(settings)) as client:
-        response = client.put(
-            "/v1/release", json=CANARY, headers={"Authorization": header}
-        )
-    assert response.status_code == 200
-
-
-@pytest.mark.parametrize(
-    "header", [TOKEN, f"Basic {TOKEN}", f"Bearer {TOKEN}x", "Bearer", ""]
-)
-def test_other_authorization_values_are_refused(settings: Settings, header: str):
-    with TestClient(create_app(settings)) as client:
-        response = client.put(
-            "/v1/release", json=CANARY, headers={"Authorization": header}
-        )
-    assert response.status_code == 401
-
-
-# A failing canary never reaches the controller
-
-
-def canary_settings(settings: Settings, percent: int) -> Settings:
-    return settings.model_copy(
-        update={"canary_version": "v2-chaos", "canary_percent": percent}
-    )
-
-
-def wait_for_rollback(client: TestClient) -> dict:
-    for _ in range(100):
-        current = client.get("/v1/release").json()["current"]
-        if current["canary"] is None:
-            return current
-        time.sleep(0.02)
-    raise AssertionError("the canary was not rolled back")
+        bucket = canary_bucket(request_id)
+        if in_canary(bucket, 10):
+            assert in_canary(bucket, 30)
 
 
 def test_canary_guard_trips_once_when_the_window_fails():
@@ -560,172 +167,263 @@ def test_canary_guard_trips_once_when_the_window_fails():
     assert guard.outcomes == deque([True])
 
 
-def test_a_failing_canary_rolls_itself_back_and_never_disables_stable(
-    settings: Settings,
-):
-    # Every canary reply is corrupt; at 50% the stable model still gets traffic.
-    with TestClient(create_app(canary_settings(settings, 50))) as client:
-        traces = [
-            client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-            for _ in range(60)
-        ]
-        current = wait_for_rollback(client)
-        health = client.get("/v1/health").json()
-        after = client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-        history = client.get("/v1/release").json()["history"]
-
-    stable = [t for t in traces if not t["canary"]]
-    assert stable
-    assert all(t["format_check"] == "passed" for t in stable)
-    # The controller saw no canary request: no intervention, nothing disabled.
-    assert all(t["controller_action"] is None for t in traces)
-    assert health["interventions"] == []
-    # Only the canary was rolled back; stable kept serving.
-    assert current["stable"] == "v1"
-    assert current["canary_percent"] == 0
-    assert (after["version_id"], after["canary"]) == ("v1", False)
-    assert after["format_check"] == "passed"
-    assert history[0]["reason"].startswith("Automatic rollback: canary v2-chaos")
+# --- the events ---
 
 
-def test_canary_failures_do_not_count_against_the_stable_model(settings: Settings):
-    # Without the guard's rollback ever finishing, the controller still sees
-    # nothing: even 100% canary traffic leaves the model enabled.
-    with TestClient(create_app(canary_settings(settings, 100))) as client:
-        for _ in range(40):
-            client.post("/v1/chat", json={"message": SMALL})
-        health = client.get("/v1/health").json()
-    assert health["interventions"] == []
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"canary_percent": 0},  # a canary with no share
+        {"canary": None},  # a share with no canary
+        {"canary": "v2-good"},  # the version served
+        {"canary_percent": 101},
+        {"status": None},  # a canary event keeps the model's status
+        {"action": "deployed"},  # and only a canary event carries one
+    ],
+)
+def test_inconsistent_canary_events_are_refused(fields):
+    event = {
+        "at": "2026-11-30T12:00:00Z",
+        "backend": SMALL,
+        "action": "canary_set",
+        "version": "v2-good",
+        "actor": "operator",
+        "reason": "test",
+        "revision": 1,
+        "canary": "v3",
+        "canary_percent": 10,
+        "status": "stable",
+    }
+    ReleaseEvent.model_validate(event)
+    with pytest.raises(ValidationError):
+        ReleaseEvent.model_validate(event | fields)
 
 
-def write_backends(tmp_path: Path, name: str, source: str, **changes: dict) -> Path:
-    """A copy of config/<source>.json with no simulated latency and
-    `changes` applied per model name."""
-    backends = json.loads(Path(f"config/{source}.json").read_text())
-    for backend in backends:
-        backend["latency_ms"] = 0
-        backend.update(changes.get(backend["name"], {}))
-    path = tmp_path / f"{name}.json"
-    path.write_text(json.dumps(backends))
-    return path
+# --- the operator routes ---
 
 
-def test_a_canary_whose_calls_fail_leaves_stable_serving(tmp_path: Path):
-    """The repro from the #84 review, through failed calls rather than corrupt
-    replies: stable has only its small model, and the canary's small model
-    fails every call. Counting the canary against qwen3-1.7b used to disable
-    it for stable too, and stable answered 503."""
-    stable = write_backends(
-        tmp_path, "stable", "backends", **{"qwen3-4b": {"available": False}}
-    )
-    outage = write_backends(tmp_path, "outage", "backends.outage")
-    versions = tmp_path / "versions.json"
-    versions.write_text(
-        json.dumps(
-            [
-                {"id": "v1", "description": "Stable."},
-                {"id": "v2", "description": "Bad.", "backends_path": str(outage)},
-            ]
+def test_a_canary_takes_its_share_of_one_models_requests(client):
+    assert canary(client, "v2-good", 30).status_code == 200
+    state = releases(client)
+    assert (state[SMALL]["canary"], state[SMALL]["canary_percent"]) == ("v2-good", 30)
+    assert (state[SMALL]["version"], state[SMALL]["status"]) == ("base", "stable")
+    assert state[LARGE]["canary"] is None
+    on_canary = 0
+    for _ in range(60):
+        result = chat(client).json()
+        trace = result["trace"]
+        # The request's bucket decides, so it can be checked from its ID.
+        expected = in_canary(canary_bucket(UUID(result["id"])), 30)
+        assert trace["canary"] is expected
+        assert trace["version_id"] == ("v2-good" if expected else "base")
+        on_canary += expected
+    assert 0 < on_canary < 60
+    # The other model has no canary.
+    for _ in range(10):
+        trace = chat(client, COMPLEX).json()["trace"]
+        assert (trace["model"], trace["version_id"], trace["canary"]) == (
+            LARGE,
+            "base",
+            False,
         )
+
+
+def test_the_share_can_change_and_the_canary_can_stop(client):
+    canary(client, "v2-good", 10)
+    assert canary(client, "v2-good", 100).status_code == 200
+    assert all(chat(client).json()["trace"]["canary"] for _ in range(10))
+    assert stop(client).status_code == 200
+    assert releases(client)[SMALL]["canary"] is None
+    assert not any(chat(client).json()["trace"]["canary"] for _ in range(10))
+    actions = [e["action"] for e in health(client)["release_history"]]
+    assert actions == ["canary_set", "canary_set", "canary_stopped"]
+
+
+def test_canary_requests_are_refused_when_they_make_no_sense(client):
+    assert canary(client, "v9", 10).status_code == 404
+    assert canary(client, "base", 10).status_code == 409  # already served
+    assert canary(client, "v2-good", 10).status_code == 200
+    assert canary(client, "v2-good", 10).status_code == 409  # nothing changes
+    assert canary(client, "v2-good", 0).status_code == 422
+    assert canary(client, "v2-good", 101).status_code == 422
+    assert canary(client, "v2-good", "10").status_code == 422  # strict int
+    assert stop(client, LARGE).status_code == 409  # no canary to stop
+
+
+@pytest.mark.parametrize("path", ["canary", "canary/stop"])
+def test_canary_routes_need_the_token(client, path):
+    url = f"/v1/operator/models/{SMALL}/{path}"
+    body = {"version": "v2-good", "percent": 10}
+    assert client.post(url, json=body).status_code == 401
+    wrong = {"Authorization": "Bearer " + "x" * 40}
+    assert client.post(url, json=body, headers=wrong).status_code == 401
+    assert releases(client)[SMALL]["canary"] is None
+
+
+def test_no_canary_during_a_watch(client):
+    deploy(client, "v2-good")
+    response = canary(client, "v3-good", 10)
+    assert response.status_code == 409
+    assert "watch" in response.json()["detail"]
+    for _ in range(6):
+        chat(client)
+    assert releases(client)[SMALL]["status"] == "stable"
+    assert canary(client, "v3-good", 10).status_code == 200
+
+
+def test_promoting_deploys_the_canary_and_ends_it(client):
+    canary(client, "v2-good", 20)
+    assert deploy(client, "v2-good").status_code == 200
+    state = releases(client)[SMALL]
+    assert (state["version"], state["status"], state["canary"]) == (
+        "v2-good",
+        "watching",
+        None,
     )
-    settings = Settings(
-        _env_file=None,
-        backends_path=stable,
-        versions_path=versions,
-        canary_version="v2",
-        canary_percent=50,
-        rate_limit_per_minute=0,
+    assert state["rollback_target"] == "base"
+    traces = [chat(client).json()["trace"] for _ in range(6)]
+    assert {(t["version_id"], t["canary"]) for t in traces} == {("v2-good", False)}
+    assert releases(client)[SMALL]["status"] == "stable"
+
+
+def test_a_rollback_ends_the_canary(client):
+    deploy(client, "v2-good")
+    for _ in range(6):
+        chat(client)
+    canary(client, "v3-good", 50)
+    rollback = client.post(f"/v1/operator/models/{SMALL}/rollback", headers=AUTH)
+    assert rollback.status_code == 200
+    state = releases(client)[SMALL]
+    assert (state["version"], state["canary"]) == ("base", None)
+
+
+# --- isolation from stable traffic ---
+
+
+def test_a_failing_canary_stops_itself_and_never_disables_stable(client):
+    canary(client, "v2-bad-format", 50)
+    traces = [chat(client).json()["trace"] for _ in range(60)]
+    on_canary = [t for t in traces if t["canary"]]
+    assert on_canary and on_canary[0]["format_check"] == "failed"
+    # Every stable reply is fine, and the canary stopped after a few.
+    assert all(t["format_check"] == "passed" for t in traces if not t["canary"])
+    assert len(on_canary) < 10
+    state = releases(client)[SMALL]
+    assert (state["version"], state["status"], state["canary"]) == (
+        "base",
+        "stable",
+        None,
     )
-    with TestClient(create_app(settings)) as client:
-        responses = [
-            client.post("/v1/chat", json={"message": SMALL}) for _ in range(40)
-        ]
-        health = client.get("/v1/health").json()
+    now = health(client)
+    assert now["interventions"] == []
+    small = {m["name"]: m for m in now["monitor"]}[SMALL]
+    assert small["disabled_by_controller"] is False
+    assert small["format_failures"] == 0
+    stopped = now["release_history"][-1]
+    assert (stopped["action"], stopped["actor"]) == ("canary_stopped", "controller")
+    assert "kept failing" in stopped["reason"]
+
+
+def test_a_canary_whose_calls_fail_leaves_stable_serving(client):
+    """@verness's repro: canary calls that raise must not feed the controller."""
+    canary(client, "v2-outage", 50)
+    responses = [chat(client) for _ in range(40)]
     assert [r.status_code for r in responses] == [200] * 40
     traces = [r.json()["trace"] for r in responses]
-    stable_traces = [t for t in traces if not t["canary"]]
-    assert stable_traces
-    # Stable answers with its small model; a canary request falls back to the
-    # canary's 4b until the canary rolls itself back.
-    assert {(t["version_id"], t["model"]) for t in stable_traces} == {
-        ("v1", "qwen3-1.7b")
-    }
-    assert {t["model"] for t in traces if t["canary"]} <= {"qwen3-4b"}
-    assert health["interventions"] == []
-    monitor = {m["name"]: m for m in health["monitor"]}
-    assert not monitor["qwen3-1.7b"]["disabled_by_controller"]
-    # The usage /v1/health reports is stable's alone.
-    usage = {u["name"]: u for u in health["usage"]}
-    assert usage["qwen3-1.7b"]["attempted_calls"] == len(stable_traces)
-    assert usage["qwen3-1.7b"]["failed_calls"] == 0
-    assert usage["qwen3-4b"]["attempted_calls"] == 0
-
-
-def test_canary_traffic_does_not_count_toward_a_model_release(settings: Settings):
-    """A model release (#107) is watched, then confirmed or rolled back, on
-    stable traffic only."""
-    with TestClient(create_app(canary_settings(settings, 100))) as client:
-        response = client.post(
-            "/v1/operator/models/qwen3-1.7b/release",
-            json={"version": "v2-faster", "reason": "Watch it"},
-            headers=AUTH,
-        )
-        assert response.status_code == 200
-        traces = [
-            client.post("/v1/chat", json={"message": SMALL}).json()["trace"]
-            for _ in range(10)
-        ]
-        wait_for_rollback(client)
-        health = client.get("/v1/health").json()
-    small = next(r for r in health["releases"] if r["name"] == "qwen3-1.7b")
-    # Only the requests after the canary's rollback reached the watch.
-    stable_calls = sum(not t["canary"] for t in traces)
-    assert stable_calls < 10
-    assert (small["version"], small["status"], small["watched_samples"]) == (
-        "v2-faster",
-        "watching",
-        stable_calls,
+    # A failed canary call falls back to the other model, like any failed call.
+    assert any(t["model"] == LARGE for t in traces)
+    now = health(client)
+    assert now["interventions"] == []
+    assert releases(client)[SMALL]["canary"] is None
+    usage = {u["name"]: u for u in now["usage"]}[SMALL]
+    # Usage describes stable traffic only.
+    assert usage["failed_calls"] == 0
+    assert usage["attempted_calls"] == sum(
+        t["model"] == SMALL and not t["canary"] for t in traces
     )
-    assert health["interventions"] == []
 
 
-def test_a_queued_canary_rollback_keeps_a_newer_operator_change(settings: Settings):
-    """The canary trips while an operator's change to another canary is being
-    saved. The rollback waits for the lock, then finds the canary it judged is
-    gone, so it must not remove the operator's new one."""
-    versions = json.loads(settings.versions_path.read_text())
-    versions.append({"id": "v3", "description": "Next try."})
-    settings.versions_path.write_text(json.dumps(versions))
-    current = canary_settings(settings, 50)
+def test_a_fault_on_the_model_leaves_its_canary_alone(client):
+    canary(client, "v2-good", 100)
+    body = {"model": SMALL, "fault": "bad_format", "rate": 1}
+    assert client.post("/v1/faults", json=body, headers=AUTH).status_code == 200
+    traces = [chat(client).json()["trace"] for _ in range(5)]
+    assert all(t["canary"] and t["format_check"] == "passed" for t in traces)
 
-    async def main() -> None:
-        store = SlowReleaseStore()
-        gateway = Gateway(current, MockJevRouter(current.intents_path), store=store)
-        operator = asyncio.create_task(
-            gateway.set_release(
-                ReleaseChange(
-                    stable="v1", canary="v3", canary_percent=10, reason="Try v3"
-                )
-            )
-        )
-        await store.written.wait()
-        rollback = asyncio.create_task(
-            gateway._roll_back_canary(
-                "v2-chaos",
-                ReleaseChange(
-                    stable="v1",
-                    canary=None,
-                    canary_percent=0,
-                    reason="Automatic rollback: canary v2-chaos kept failing",
-                ),
-            )
-        )
-        await asyncio.sleep(0)  # the rollback now waits on the lock
-        store.finish.set()
-        await operator
-        await rollback
-        assert (gateway.release.canary, gateway.release.canary_percent) == ("v3", 10)
-        saved = await store.recent_releases(5)
-        assert [r.reason for r in saved] == ["Try v3"]
 
-    asyncio.run(main())
+def test_an_outcome_from_an_older_canary_is_not_counted(tmp_path):
+    settings = make_settings(tmp_path)
+    gateway = Gateway(settings, MockJevRouter(settings.intents_path))
+    gateway.releases.apply(gateway.releases.plan_canary(SMALL, "v3-good", 10, "test"))
+    for _ in range(10):
+        gateway._canary_outcome(SMALL, "v2-bad-format", failed=True)
+    assert gateway.releases.state[SMALL].canary == "v3-good"
+    assert gateway.canary_guards[SMALL].outcomes == deque()
+
+
+# --- storage and restarts ---
+
+
+def test_a_restart_keeps_the_canary(tmp_path, store):
+    settings = make_settings(tmp_path)
+    with TestClient(create_app(settings, store=store)) as client:
+        canary(client, "v2-good", 100)
+    with TestClient(create_app(settings, store=store)) as client:
+        state = releases(client)[SMALL]
+        assert (state["canary"], state["canary_percent"]) == ("v2-good", 100)
+        assert (state["version"], state["status"]) == ("base", "stable")
+        trace = chat(client).json()["trace"]
+        assert (trace["version_id"], trace["canary"]) == ("v2-good", True)
+        # Restoring writes nothing new.
+        assert len(store.release_events) == 1
+
+
+def test_a_stopped_canary_stays_stopped_after_a_restart(tmp_path, store):
+    settings = make_settings(tmp_path)
+    with TestClient(create_app(settings, store=store)) as client:
+        canary(client, "v2-bad-format", 50)
+        for _ in range(40):
+            chat(client)
+        assert releases(client)[SMALL]["canary"] is None
+    with TestClient(create_app(settings, store=store)) as client:
+        assert releases(client)[SMALL]["canary"] is None
+
+
+def test_a_saved_canary_gone_from_the_catalog_starts_on_base(tmp_path, caplog):
+    store = MemoryStore(100)
+    with TestClient(create_app(make_settings(tmp_path), store=store)) as client:
+        canary(client, "v2-good", 10)
+    other = tmp_path / "other"
+    other.mkdir()
+    catalog = {SMALL: {"v3-good": CATALOG[SMALL]["v3-good"]}}
+    with TestClient(create_app(make_settings(other, catalog), store=store)) as client:
+        assert releases(client)[SMALL]["canary"] is None
+    assert "not in the catalog" in caplog.text
+
+
+class FailingReleaseStore(MemoryStore):
+    async def save_release_events(self, items: Sequence[ReleaseEvent]) -> None:
+        raise ConnectionError("database down")
+
+
+def test_a_canary_that_cannot_be_saved_is_not_started(tmp_path):
+    store = FailingReleaseStore(100)
+    with TestClient(create_app(make_settings(tmp_path), store=store)) as client:
+        assert canary(client, "v2-good", 100).status_code == 503
+        assert releases(client)[SMALL]["canary"] is None
+        assert chat(client).json()["trace"]["canary"] is False
+
+
+def test_metrics_compare_versions_per_model(client):
+    canary(client, "v2-good", 100)
+    chat(client)
+    chat(client, COMPLEX)
+    text = client.get("/metrics").text
+    assert (
+        'gateway_version_requests_total{format_check="passed",'
+        'model="qwen3-1.7b",role="canary",version="v2-good"} 1.0'
+    ) in text
+    assert (
+        'gateway_version_requests_total{format_check="passed",'
+        'model="qwen3-4b",role="stable",version="base"} 1.0'
+    ) in text

@@ -1,6 +1,5 @@
 """Smart AI Gateway mocked midpoint API."""
 
-import asyncio
 import math
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -22,18 +21,19 @@ from app_assignment_1.logs import annotate, configure_logging
 from app_assignment_1.middleware import RequestContextMiddleware
 from app_assignment_1.ratelimit import RateLimiter
 from app_assignment_1.real_backends import open_vllm_backends
-from app_assignment_1.release import (
-    Release,
-    ReleaseChange,
-    ReleaseStatus,
-    VersionInfo,
+from app_assignment_1.releases import (
+    AlreadyServing,
+    NoCanary,
+    NoRollbackTarget,
+    UnknownVersion,
+    Watching,
 )
-from app_assignment_1.releases import AlreadyServing, NoRollbackTarget, UnknownVersion
 from app_assignment_1.router import MockJevRouter, Router
 from app_assignment_1.schemas import (
     BackendConfig,
     BackendMonitor,
     BackendName,
+    CanaryRequest,
     ChatRequest,
     ChatResponse,
     FaultRequest,
@@ -48,8 +48,6 @@ from app_assignment_1.schemas import (
 )
 from app_assignment_1.service import (
     BackendUnavailable,
-    CanaryNotSaved,
-    CanaryOutcomeUnknown,
     DeadlineExceeded,
     Gateway,
     LastUsableBackend,
@@ -114,7 +112,6 @@ def create_app(
             gateway = Gateway(configured, chosen, backends, store=opened)
             await opened.open()
             await gateway.restore_releases()
-            await gateway.load_release()
             await gateway.restore()
             app.state.gateway = gateway
             app.state.operator_token = configured.operator_token
@@ -248,9 +245,6 @@ def create_app(
         # Only the backends decide the status. While the Jev breaker is open the
         # rule router routes, and customers still get answers from the right
         # models; `jev_breaker` shows it.
-        # Docker polls this route, so an unreadable release store recovers
-        # without anyone opening /v1/release.
-        await gateway.ensure_release_loaded()
         healthy = all(gateway.usable(b) for b in gateway.backends)
         monitor = gateway.controller.stats()
         # stats() may log a re-enable; save it before reading the log back.
@@ -399,6 +393,87 @@ def create_app(
             raise HTTPException(503, NOT_LOADED) from None
 
     @app.post(
+        "/v1/operator/models/{name}/canary",
+        response_model=ModelRelease,
+        dependencies=[Depends(require_operator)],
+        responses={
+            404: {"description": "The model has no such version"},
+            409: {
+                "description": "The model serves that version or already runs it"
+                " at that share, or its release is under watch"
+            },
+            503: {
+                "description": "The change was not made: it could not be saved,"
+                " or the saved releases could not be read"
+            },
+        },
+    )
+    async def set_canary(
+        name: BackendName, payload: CanaryRequest, request: Request
+    ) -> ModelRelease:
+        """Send `percent` percent of requests to another version of a model,
+        picked by request ID. Canary calls never reach the controller or the
+        release watch; if they keep failing, the gateway stops the canary.
+        Promote it by deploying its version with /release."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return await gateway.set_canary(
+                name, payload.version, payload.percent, payload.reason
+            )
+        except UnknownVersion:
+            raise HTTPException(
+                404, f"{name} has no version {payload.version}"
+            ) from None
+        except AlreadyServing:
+            raise HTTPException(
+                409, f"{name} already runs {payload.version} at that share"
+            ) from None
+        except Watching:
+            raise HTTPException(
+                409, f"{name} is under watch; wait for it to be confirmed"
+            ) from None
+        except ReleaseNotSaved:
+            raise HTTPException(
+                503, "The release change could not be saved; nothing changed"
+            ) from None
+        except ReleaseSaveUnknown:
+            raise HTTPException(503, UNKNOWN_SAVE) from None
+        except ReleasesNotLoaded:
+            raise HTTPException(503, NOT_LOADED) from None
+
+    @app.post(
+        "/v1/operator/models/{name}/canary/stop",
+        response_model=ModelRelease,
+        dependencies=[Depends(require_operator)],
+        responses={
+            409: {"description": "The model runs no canary"},
+            503: {
+                "description": "The change was not made: it could not be saved,"
+                " or the saved releases could not be read"
+            },
+        },
+    )
+    async def stop_canary(
+        name: BackendName, request: Request, payload: OperatorRequest | None = None
+    ) -> ModelRelease:
+        """End a model's canary: every request gets its release again."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return await gateway.stop_canary(
+                name, (payload or OperatorRequest()).reason
+            )
+        except NoCanary:
+            raise HTTPException(409, f"{name} runs no canary") from None
+        except ReleaseNotSaved:
+            raise HTTPException(
+                503, "The release change could not be saved; nothing changed"
+            ) from None
+        except ReleaseSaveUnknown:
+            raise HTTPException(503, UNKNOWN_SAVE) from None
+        except ReleasesNotLoaded:
+            raise HTTPException(503, NOT_LOADED) from None
+
+    @app.post(
         "/v1/faults",
         response_model=BackendConfig,
         dependencies=[Depends(require_operator)],
@@ -429,56 +504,6 @@ def create_app(
             return gateway.set_jev_fault(payload)
         except NotAMock:
             raise HTTPException(409, "Jev is real, not the mock") from None
-
-    @app.get("/v1/release", response_model=ReleaseStatus)
-    async def get_release(request: Request) -> ReleaseStatus:
-        gateway: Gateway = request.app.state.gateway
-        await gateway.ensure_release_loaded()
-        try:
-            history = await asyncio.wait_for(
-                gateway.store.recent_releases(20), gateway.store_timeout
-            )
-        except Exception as exc:
-            logger.warning("Could not read release history ({})", type(exc).__name__)
-            history = []
-        return ReleaseStatus(
-            current=gateway.release,
-            source=gateway.release_source,
-            versions=[
-                VersionInfo(id=v.id, description=v.description)
-                for v in gateway.versions
-            ],
-            history=history,
-        )
-
-    @app.put(
-        "/v1/release",
-        response_model=Release,
-        responses={
-            401: {"description": "Missing or wrong operator token"},
-            403: {"description": "Release changes are turned off"},
-            422: {"description": "Invalid release or unknown version"},
-            503: {"description": "Not saved, or the outcome is unknown"},
-        },
-        # /v1 is public through Caddy, so a change needs the operator token.
-        dependencies=[Depends(require_operator)],
-    )
-    async def put_release(change: ReleaseChange, request: Request) -> Release:
-        gateway: Gateway = request.app.state.gateway
-        await gateway.ensure_release_loaded()
-        try:
-            return await gateway.set_release(change)
-        except ValueError as exc:
-            # Only "Unknown version: <id>", which names a version, not a secret.
-            raise HTTPException(422, str(exc)) from None
-        except CanaryNotSaved:
-            raise HTTPException(503, "The release could not be saved") from None
-        except CanaryOutcomeUnknown:
-            raise HTTPException(
-                503,
-                "The release may or may not have been saved; "
-                "check GET /v1/release before trying again",
-            ) from None
 
     # Internal only: Caddy does not proxy /metrics, and it stays out of /v1 and
     # the OpenAPI docs. Prometheus scrapes it on the Compose network.

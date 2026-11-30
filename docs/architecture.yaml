@@ -73,8 +73,8 @@ components:
     title: Canary splitter
     owner: Jackson
     items:
-      - built: Config version by traffic share
-      - built: Release history in Postgres
+      - built: A share of one model's traffic
+      - built: Stops a failing canary itself
       - todo: Prompt version, with real Qwen
 
   backend_client:
