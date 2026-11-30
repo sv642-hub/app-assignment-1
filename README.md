@@ -796,6 +796,17 @@ The oracle router over the two scores 0.697 on the test set (macro F1 0.711), wi
 
 **The November 26 run** (commit `e2db4fd`, test set only, [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690)) gave 0.536 and 0.658, with 25 and 1 format failures and the same oracle (0.697, large on 494). So main reproduces it within a point. The large model's one failure then was an `empty_reply`, which #131 no longer fails.
 
+**With #161's reply schema** (merged November 30). #161 limits each carded intent to its own card's facts, and lets intents with no card list up to 3 facts, which the gateway drops (#127). The test set, run on the same night with the schema that merged, applied to `5c80fa4`:
+
+| Test set | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Accuracy (95% CI) | 0.544 (0.527–0.562) | 0.658 (0.642–0.675) |
+| Macro F1 | 0.551 | 0.667 |
+| Format failures | 0 (27 in the table above) | 0 |
+| Failed calls | 0 | 0 |
+
+So the schema removes the small model's format failures and gains it 0.7 points, and leaves the large model where it was. The first version of #161 forced an empty fact list on intents with no card. The large model then wrote whitespace after `"policy_facts": [` until it ran out of tokens: 91 failed calls and 0.637. Allowing a few facts fixed that (#161, comment of November 30). These runs saved no confidence scores, so the escalation numbers below are from the schema before #161, and the dev split was not rerun.
+
 **Escalation threshold, picked on the dev split.** The gateway's rule replayed over the dev runs (`run_eval.py escalation`). The share is the messages that also went to the large model. `Gained` is messages the large model got right where the small one was wrong; `lost` is the reverse.
 
 | Threshold | Dev accuracy | Share to large | Gained / lost |
@@ -819,14 +830,14 @@ What it shows:
 - **Until #167 merges,** the gateway gets no score on real vLLM. vLLM's logprobs end with `<|im_end|>`, which `label_confidence` did not expect, so escalation never fires.
 
 Other things these runs show (from `score --top 10`; the November 26 run showed the same):
-- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's per-intent schema is meant to rule them out; its test-set run is not in this table.
+- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's schema rules them out on the test set (above).
 - **`get_physical_card` is never right** on either model, mostly answered `change_pin` (25 and 33 times). Its label description doesn't match the Banking77 messages under it (#164).
 - **The commonest mistakes are near-synonym Banking77 pairs,** such as `unable_to_verify_identity` and `why_verify_identity` answered `verify_my_identity`, and `getting_virtual_card` answered `get_disposable_virtual_card`.
 - **Latency is not comparable** between these runs: small and large ran at the same time on the shared GPU, and four requests at a time each.
 
 From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
 
-Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, and the fresh set through these runs (#163 ran it end to end once).
+Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, the escalation sweep and the dev split with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
 
 ## Tests and project layout
 
