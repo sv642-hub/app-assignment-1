@@ -219,6 +219,8 @@ components:
       - built: Routing, Jev failure, fallback, neither backend available
       - built: Architecture diagram matches docs/architecture.yaml
       - built: Prometheus reports the gateway target up
+      - built: Gitleaks history scan on every push
+      - built: Gateway and proxy images published to ghcr.io, then smoke-tested
       - todo: Probe smoke test (stretch)
 
   chaos:
@@ -250,11 +252,11 @@ components:
       - todo: Evaluation reports
 
 layout:
-  size: [2000, 1630]
+  size: [2000, 1700]
 
   # Dashed hosts, solid groups and the testing band, drawn behind the boxes.
   areas:
-    - {at: [22, 1345, 1956, 270], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
+    - {at: [22, 1345, 1956, 335], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
     - {at: [270, 150, 1075, 1170], style: host, title: Jetstream2 CPU instance, note: "Compose runs proxy, gateway, postgres and prometheus: 4 of 6 planned services · starts at boot · host: Pavlos"}
     - {at: [1395, 150, 420, 640], style: host, title: Jetstream2 GPU instance, note: "A100X-20C · Pavlos"}
     - {at: [605, 190, 715, 565], style: group, title: gateway, note: "FastAPI · :8000 · monitor state in memory, saved to Postgres · owner: Verness"}
@@ -282,7 +284,7 @@ layout:
     model_volume: [1420, 545, 370, 105]
     jev_api: [1420, 840, 370, 230]
     probe: [1420, 1080, 370, 222]
-    ci: [45, 1395, 465, 205]
+    ci: [45, 1395, 465, 270]
     chaos: [530, 1395, 465, 200]
     evaluation: [1015, 1395, 460, 210]
     reports: [1495, 1395, 455, 200]
