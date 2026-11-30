@@ -7,6 +7,12 @@ from app_assignment_1.confidence import ScoredReply, label_confidence
 from app_assignment_1.labels import UNKNOWN, LabelSet
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 
+# The longest `reply` the schema allows. The gateway never shows the model's
+# own reply text (#131), and `reply` comes before `policy_facts` in the JSON,
+# so without a cap a long reply can use up `max_tokens` before the facts are
+# written. On #161's test-set run that cut off 78 large-model replies.
+REPLY_MAX_LENGTH = 400
+
 
 class BackendCallError(Exception):
     """The backend returned an HTTP error or the request failed."""
@@ -57,8 +63,12 @@ def build_reply_schema(
     - each intent with a policy card gets its own branch, whose
       `policy_facts` must be one or more of that card's facts, word for word;
     - every other intent shares one branch with no `policy_facts`;
-    - `unknown` has no `policy_facts` and must say something, so the
-      customer is asked to describe their problem.
+    - `unknown` has no `policy_facts`.
+
+    In every branch `reply` is capped at REPLY_MAX_LENGTH characters. Carded
+    and `unknown` replies must also be non-empty, only because the prompt
+    asks the model to write one; the gateway replaces that text, so this can
+    change together with the prompt.
     """
     missing = sorted(set(cards) - labels.names)
     if missing:
@@ -78,7 +88,7 @@ def build_reply_schema(
             },
         }
 
-    text = {"type": "string", "minLength": 1}
+    text = {"type": "string", "minLength": 1, "maxLength": REPLY_MAX_LENGTH}
     no_facts = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
     carded = [
         branch(
@@ -96,7 +106,9 @@ def build_reply_schema(
     return {
         "anyOf": [
             *carded,
-            branch(uncarded, {"type": "string"}, no_facts),
+            branch(
+                uncarded, {"type": "string", "maxLength": REPLY_MAX_LENGTH}, no_facts
+            ),
             branch([UNKNOWN], text, no_facts),
         ]
     }

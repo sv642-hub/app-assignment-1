@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.schemas import BackendConfig, BackendReply, PolicyCard
 from app_assignment_1.vllm import (
+    REPLY_MAX_LENGTH,
     BackendCallError,
     BackendOutputError,
     BackendTimeoutError,
@@ -247,6 +248,16 @@ def test_uncarded_intents_and_unknown_have_no_facts() -> None:
     for name in uncarded | {UNKNOWN}:
         assert branches[name]["properties"]["policy_facts"]["maxItems"] == 0
     assert branches[UNKNOWN]["properties"]["reply"]["minLength"] == 1
+
+
+def test_every_branch_caps_the_reply_length() -> None:
+    # A long reply comes before the facts and can use up max_tokens (#161).
+    schema = build_reply_schema(LABELS, CARDS)
+    for branch in schema["anyOf"]:
+        assert branch["properties"]["reply"]["maxLength"] == REPLY_MAX_LENGTH
+        assert list(branch["properties"]).index("reply") < list(
+            branch["properties"]
+        ).index("policy_facts")
 
 
 def test_a_card_for_a_label_that_does_not_exist_is_refused() -> None:
