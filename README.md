@@ -124,7 +124,7 @@ A model can return a well-formed reply for the wrong intent, which the format ch
 - **Visibility:** `GET /v1/health` has `semantic` (per model: counts, `disagreement_rate`, `coverage`, `status`) and `semantic_rules`. `/metrics` has `gateway_semantic_samples_total`, `gateway_semantic_disagreement_rate`, `gateway_semantic_coverage` and `gateway_semantic_above_baseline`. The rate and coverage gauges are absent while a model has no data, so an empty window never reads as 0%.
 - **Like with like:** a reply is only compared when Jev and the model are both mocks or both real. Real Jev answers over 78 labels while the mock models know 10 intents, so a mix would disagree by design. Those replies are counted in `not_compared` in `/v1/health` and `gateway_semantic_not_compared_total`, and stay out of the windows.
 
-- **Escalation:** the small model's reply carries a token confidence for its intent: the joint probability of the intent label's tokens, from the logprobs vLLM returns (`confidence.py`). The mock models give 0.9 for a keyword match and 0.3 for no match; that measures nothing. When the score is below `APP_ESCALATION_THRESHOLD` (default 0.5, a placeholder) and `APP_ESCALATION_ENABLED=true` (default off), the large model answers the same message within the time left, and its reply is used if it passes the format check. Otherwise the customer keeps the small model's reply. Both replies go to the monitors. The trace has `escalation_score` and `escalated`, and `fallback_reason` includes `low_confidence_escalation`; Postgres copies both into columns. `/metrics` has `gateway_escalation_score` (a histogram, recorded with escalation on or off) and `gateway_escalations_total` by outcome: `escalated`, `shadow` (below the threshold with escalation off), `large_unusable`, `no_time`, `large_failed` and `large_format_failed`. The linear probe would replace token confidence only if it passes its gate (`docs/PROBE.md`).
+- **Escalation:** the small model's reply carries a token confidence for its intent: the joint probability of the intent label's tokens, from the logprobs vLLM returns (`confidence.py`). The mock models give 0.9 for a keyword match and 0.3 for no match; that measures nothing. When the score is below `APP_ESCALATION_THRESHOLD` (default 0.5; measured on the real models, 0.99 and 0.999 are the candidates, see [Results on the real models](#results-on-the-real-models)) and `APP_ESCALATION_ENABLED=true` (default off), the large model answers the same message within the time left, and its reply is used if it passes the format check. Otherwise the customer keeps the small model's reply. Both replies go to the monitors. The trace has `escalation_score` and `escalated`, and `fallback_reason` includes `low_confidence_escalation`; Postgres copies both into columns. `/metrics` has `gateway_escalation_score` (a histogram, recorded with escalation on or off) and `gateway_escalations_total` by outcome: `escalated`, `shadow` (below the threshold with escalation off), `large_unusable`, `no_time`, `large_failed` and `large_format_failed`. The linear probe would replace token confidence only if it passes its gate (`docs/PROBE.md`).
 
 - **Semantic actions:** off by default (`APP_SEMANTIC_ACTIONS_ENABLED=false`), so the monitor only reports. When they are on and a model's status is `above_baseline`, the controller disables it for `APP_CONTROLLER_COOLDOWN_SECONDS`. It does so only while the other model is serving and has answered recently without failing: its failure window has calls, and its failure rate is below `APP_MONITOR_FAILURE_THRESHOLD`. A model that fails every call stays usable until its own window fills, and an empty window after a re-enable says nothing, so neither counts. Otherwise the controller logs `kept_last_backend` once. The other model can still start failing after the disable. So a model disabled only for its intents stays a last resort: when no other model answers, the gateway calls it anyway, with `fallback_reason` ending in `semantic_last_resort`, because a reply with a possibly wrong intent beats a 503. A model disabled for failures is never a last resort. A last resort keeps being called even if some of its own calls fail, like the last enabled model: a model that answers some calls beats a certain 503. If a model's cooldown ends while another model's call is running, the gateway tries it in the same request. This holds with semantic actions off too: when the only usable model fails, a model whose failure cooldown ended during that call answers the request instead of a 503. `/v1/health` shows `disabled_for` (`failure` or `semantic`) and `answering` for each model. The intervention reason gives the disagreement rate and the baseline. Only replies on the model's own route can trigger an action; a rerouted reply never does. Low coverage and a missing baseline never cause an action. With actions on, any re-enable also starts the model's semantic window again; with actions off, the semantic report keeps its window across a cooldown.
 
@@ -759,7 +759,7 @@ How it scores, following the integration plan:
 - **What the format check cost.** For the small and large targets, `score` also prints the format failures by type, the intent accuracy before the check (the model's own intent, as if every reply passed), and how many right intents the check turned into the apology. The gateway target only returns the checked intent, so it shows the failures by type alone.
 - **Where it goes wrong:** `score --top N` lists the N intents with the lowest recall and the N most common mistakes, as gold intent and the model's own answer. `score --json` includes the top 20 mistakes (or `--top N`).
 
-**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, is a placeholder. The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
+**Escalation threshold.** With `APP_ESCALATION_ENABLED`, the gateway sends a standard message to the large model too when the small model's reply passes the format check but its intent confidence is below `APP_ESCALATION_THRESHOLD`, and uses the large reply if that passes the check. The default threshold, 0.5, almost never escalates on the real models (1% of dev messages); the measured candidates are below, under [Results on the real models](#results-on-the-real-models). The small and large targets save each reply's confidence, so `escalation` can replay that rule offline over a small and a large run of the same messages, at several thresholds, with no new calls:
 
 ```bash
 uv run python scripts/run_eval.py run --target small --base-url http://GPU_PRIVATE_IP:8001 \
@@ -781,26 +781,52 @@ On the mock models, both score about 4% on the official test set: the mock match
 
 ### Results on the real models
 
-Measured on November 26, 2026: the official Banking77 test set (3,080 messages), each model called directly, one run per model, temperature 0, from the CPU instance. The code was commit `e2db4fd` (main with #126, #127 and #128), with the runner's format checks matching the gateway's. Full write-up: [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690).
+**Measured on November 29, 2026,** on main at `e8646cd` plus the confidence fix in #167 (commit `f24747b`). That fix changes only the saved confidence, not the intent or the format check. The runs used the official Banking77 test set (3,080 messages) and the Banking77 dev split (1,989 messages), each model called directly, one run per model per set, temperature 0, from the CPU instance.
 
 | | Qwen3-1.7B (small) | Qwen3-4B (large) |
 | --- | --- | --- |
-| Accuracy (95% CI) | 0.536 (0.519–0.554) | 0.658 (0.642–0.675) |
-| Macro F1 | 0.544 | 0.667 |
-| Format failures | 25 (0.8%), all `unknown_policy_facts` | 1 (0.03%), `empty_reply` |
-| Failed calls | 1 `BackendOutputError` | 0 |
+| Test set accuracy (95% CI) | 0.537 (0.519–0.554) | 0.658 (0.642–0.675) |
+| Test set macro F1 | 0.545 | 0.667 |
+| Test set format failures | 27 (0.9%), all `unknown_policy_facts` | 0 |
+| Test set failed calls | 1 `BackendOutputError` | 0 |
+| Dev split accuracy (95% CI) | 0.518 (0.496–0.540) | 0.644 (0.622–0.664) |
+| Dev split format failures | 25 (22 `unknown_policy_facts`, 3 `missing_policy_facts`) | 0 |
 
-The oracle router over the two scores 0.697 (macro F1 0.710), with the large model on 494 of the 3,080 messages (16%). That is the most any router choosing between these two models could reach on this set, and it uses the large model on far fewer messages than always-large.
+The oracle router over the two scores 0.697 on the test set (macro F1 0.711), with the large model on 495 of the 3,080 messages (16%). That is the most any router choosing between these two models could reach on this set.
 
-What the run showed:
-- **The format check nearly stopped costing accuracy.** The first run (November 25) scored 0.344 and 0.387, with 39% and 36% of replies failing the check, almost all for policy facts on intents with no card. #127 drops those facts instead, and #128 fills an empty `unknown` reply. Re-scoring the first run's files under those two rules gives 0.544 and 0.659: the models' own intent accuracy before the check. #126's check that the facts come from the chosen intent's card then costs about 0.8 points on the small model.
-- **The remaining failures sit on two intents.** The small model's 25 are `pending_transfer` (16) and `wrong_amount_of_cash_received` (9); the large model's one is `pending_transfer`. The overall rate is far below the controller's 50%, but how often each of those intents fails has not been measured, so a run of customers asking the same thing could see more.
-- **#131 changes one reply.** Since #131, the model's own text no longer fails a carded or `unknown` reply. On these results that turns the large model's one `empty_reply` into a pass, so at most one more correct answer (still 0.658); the small model's 25 still fail. That is from re-scoring the recorded errors, not a new run.
-- **Wrong answers lean toward intents with a card.** 30% of the small model's wrong answers (423 of 1,408) and 29% of the large model's (301 of 1,052) are one of the 10 carded intents, which are 13% of the labels. The card facts in the prompt may pull the models toward them; that is not tested.
-- **`get_physical_card` is never right** on either model; it is mostly answered `change_pin` (24 and 33 times).
-- **Temperature 0 is not fully deterministic.** The first two runs of the first version differed by under half a point.
+**The November 26 run** (commit `e2db4fd`, test set only, [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690)) gave 0.536 and 0.658, with 25 and 1 format failures and the same oracle (0.697, large on 494). So main reproduces it within a point. The large model's one failure then was an `empty_reply`, which #131 no longer fails.
 
-Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency, the escalation threshold (the runs above saved no confidence scores), the fresh set, and anything on main after `e2db4fd` beyond the re-scoring above.
+**Escalation threshold, picked on the dev split.** The gateway's rule replayed over the dev runs (`run_eval.py escalation`). The share is the messages that also went to the large model. `Gained` is messages the large model got right where the small one was wrong; `lost` is the reverse.
+
+| Threshold | Dev accuracy | Share to large | Gained / lost |
+| --- | --- | --- | --- |
+| none (small alone) | 0.518 | 0% | |
+| 0.5 (the default) | 0.519 | 1% | 5 / 2 |
+| 0.9 | 0.543 | 11% | 71 / 20 |
+| 0.99 | 0.562 | 22% | 125 / 38 |
+| 0.999 | 0.574 | 31% | 163 / 51 |
+| 0.9999 | 0.587 | 41% | 197 / 60 |
+| 0.99999 | 0.609 | 58% | 254 / 73 |
+| 0.999999 | 0.619 | 70% | 286 / 84 |
+| always large | 0.644 | 100% | |
+
+Checked once on the test set: 0.99 gives 0.582 with 22% sent to the large model, and 0.999 gives 0.597 with 31%. That's +4.5 and +6.0 points over the small model alone, close to the dev split's +4.4 and +5.6.
+
+What it shows:
+- **The token confidence carries a little signal.** Escalating that share of messages at random would give about 0.546 at 22% and 0.557 at 31% on dev (and 0.564 and 0.574 on the test set). The confidence beats that by 1.5 to 2.5 points; the rest of the gain comes from using the large model more.
+- **The scores sit very close to 1.** Of the 1,961 scored dev replies, 58% score 0.9999 or more and 13% of all dev replies score exactly 1.0; the lowest is 0.34. So a useful threshold is 0.99 or higher; at the default of 0.5, escalation almost never happens.
+- **Escalation costs a second model call.** An escalated message waits for both models. Whether +4 to +6 points is worth 22–31% more large-model calls is a choice for the team. `APP_ESCALATION_ENABLED` stays off and the default stays 0.5 until then.
+- **Until #167 merges,** the gateway gets no score on real vLLM. vLLM's logprobs end with `<|im_end|>`, which `label_confidence` did not expect, so escalation never fires.
+
+Other things these runs show (from `score --top 10`; the November 26 run showed the same):
+- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's per-intent schema is meant to rule them out; its test-set run is not in this table.
+- **`get_physical_card` is never right** on either model, mostly answered `change_pin` (25 and 33 times). Its label description doesn't match the Banking77 messages under it (#164).
+- **The commonest mistakes are near-synonym Banking77 pairs,** such as `unable_to_verify_identity` and `why_verify_identity` answered `verify_my_identity`, and `getting_virtual_card` answered `get_disposable_virtual_card`.
+- **Latency is not comparable** between these runs: small and large ran at the same time on the shared GPU, and four requests at a time each.
+
+From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
+
+Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, and the fresh set through these runs (#163 ran it end to end once).
 
 ## Tests and project layout
 
