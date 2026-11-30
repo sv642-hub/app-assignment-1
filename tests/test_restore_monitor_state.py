@@ -36,8 +36,12 @@ def chat(g: Gateway, times: int, message: str = STANDARD) -> None:
     asyncio.run(go())
 
 
-def failure(at: datetime, outcome: str = "ok", model: str = SMALL) -> MonitorSample:
-    return MonitorSample(at=at, model=model, monitor="failure", outcome=outcome)
+def failure(
+    at: datetime, outcome: str = "ok", model: str = SMALL, epoch: int | None = None
+) -> MonitorSample:
+    return MonitorSample(
+        at=at, model=model, monitor="failure", outcome=outcome, epoch=epoch
+    )
 
 
 def event(at: datetime, action: str, model: str = SMALL) -> Intervention:
@@ -288,9 +292,16 @@ def test_an_expired_cooldown_leaves_no_reason():
     assert not c.last_resort(SMALL)
 
 
-def semantic(at: datetime, outcome: str, traffic: str = "own") -> MonitorSample:
+def semantic(
+    at: datetime, outcome: str, traffic: str = "own", epoch: int | None = None
+) -> MonitorSample:
     return MonitorSample(
-        at=at, model=SMALL, monitor="semantic", outcome=outcome, traffic=traffic
+        at=at,
+        model=SMALL,
+        monitor="semantic",
+        outcome=outcome,
+        traffic=traffic,
+        epoch=epoch,
     )
 
 
@@ -518,8 +529,8 @@ def test_a_release_change_clears_the_restored_windows():
             [
                 failure(NOW - timedelta(minutes=6), "format_failure"),
                 semantic(NOW - timedelta(minutes=6), "disagree"),
-                failure(NOW - timedelta(minutes=3), "ok"),
-                semantic(NOW - timedelta(minutes=3), "agree"),
+                failure(NOW - timedelta(minutes=3), "ok", epoch=1),
+                semantic(NOW - timedelta(minutes=3), "agree", epoch=1),
             ]
         )
         await store.save_release_events([deploy, confirm])
@@ -566,7 +577,7 @@ def test_a_release_change_behind_many_newer_release_events_still_cuts():
         await store.save_monitor_samples(
             [
                 failure(NOW - timedelta(minutes=6), "format_failure"),
-                failure(NOW - timedelta(minutes=3), "ok"),
+                failure(NOW - timedelta(minutes=3), "ok", epoch=1),
             ]
         )
         await store.save_release_events(events)
@@ -773,7 +784,6 @@ def test_replies_between_a_deploys_write_and_its_apply_do_not_come_back():
     assert list(live.controller.windows[SMALL]) == []
     assert list(restarted.controller.windows[SMALL]) == []
     assert list(restarted.semantic.windows[SMALL]) == list(live.semantic.windows[SMALL])
-    assert live.sample_hold == set()
     # Replies after the apply are new-version samples and are saved.
     asyncio.run(live.chat(STANDARD))
     asyncio.run(live.save_interventions())
@@ -792,7 +802,7 @@ class FailingCommitStore(PausedCommitStore):
         raise OSError("write failed")
 
 
-def test_a_failed_deploy_saves_the_replies_held_meanwhile():
+def test_a_failed_deploy_keeps_the_replies_made_meanwhile():
     # Chats finish while the deploy is written, then the write fails and the
     # model keeps its version. A restart straight after the error, before any
     # other save, must see the same windows as the running gateway.
@@ -822,7 +832,38 @@ def test_a_failed_deploy_saves_the_replies_held_meanwhile():
     assert list(restarted.controller.windows[SMALL]) == list(
         live.controller.windows[SMALL]
     )
-    assert live.sample_hold == set()
+
+
+def test_a_restart_while_the_deploy_write_is_pending_keeps_the_replies():
+    # The process stops before the release write commits, so the model is
+    # still on its old version after the restart. Replies made meanwhile are
+    # to that version and the windows must match the running gateway's.
+    settings = Settings(
+        _env_file=None, backends_path=Path("config/backends.chaos.json")
+    )
+    store = PausedCommitStore(settings.request_store_limit)
+
+    async def go() -> tuple[Gateway, Gateway]:
+        live = gateway(settings, store)
+        await live.restore_releases()
+        deploy = asyncio.create_task(live.deploy_release(SMALL, "v2-faster", "test"))
+        await store.entered.wait()
+        for _ in range(3):
+            await live.chat(STANDARD)
+        await live.save_interventions()
+        # The process exits here: the write never commits.
+        restarted = gateway(settings, store)
+        await restarted.restore_releases()
+        await restarted.restore()
+        deploy.cancel()
+        return live, restarted
+
+    live, restarted = asyncio.run(go())
+    assert restarted.releases.state[SMALL].version == "base"
+    assert len(live.controller.windows[SMALL]) == 3
+    assert list(restarted.controller.windows[SMALL]) == list(
+        live.controller.windows[SMALL]
+    )
 
 
 def test_rerouted_samples_during_a_deploy_hold_are_kept_after_restart():

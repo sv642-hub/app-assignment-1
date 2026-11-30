@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Callable, Collection, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
@@ -43,7 +43,6 @@ from app_assignment_1.schemas import (
     JevUsage,
     ModelRelease,
     ModelUsage,
-    MonitorSample,
     PolicyCard,
     ReleaseEvent,
     ReplyCheckUsage,
@@ -305,12 +304,6 @@ class Gateway:
         self.releases.on_change.append(self._release_changed)
         # One operator release change at a time. The chat path never takes it.
         self.release_lock = asyncio.Lock()
-        # Models whose operator release change is being saved. Their new
-        # monitor samples describe the version being replaced, so they are not
-        # saved until the change is applied (then dropped, as the live windows
-        # drop them) or given up (then saved as usual). A restart therefore
-        # cuts at the same point the running gateway did.
-        self.sample_hold: set[BackendName] = set()
         # Whether the saved releases have been read. Until then the revision
         # counter is unknown, so operator release changes are refused.
         self.releases_loaded = False
@@ -326,6 +319,11 @@ class Gateway:
         the old one, so both start again. A deploy starts the watch."""
         if event.action == "confirmed":
             return
+        # Samples from here on carry this change's revision. A restart keeps
+        # only the samples of the epoch the store ends on, so replies to the
+        # replaced version never come back, however the process stopped.
+        self.controller.epochs[event.backend] = event.revision
+        self.semantic.epochs[event.backend] = event.revision
         if event.action == "deployed":
             self.controller.watch(event.backend)
         else:
@@ -493,22 +491,6 @@ class Gateway:
         never win a restart; the change is planned again on the new state, with
         a newer revision, and saved again. Each controller change ends a watch,
         so this repeats at most a few times."""
-        self.sample_hold.add(name)
-        applied = False
-        try:
-            await self._plan_save_apply_held(name, plan)
-            applied = True
-        finally:
-            self.sample_hold.discard(name)
-            if not applied:
-                # The change was not made, so the replies held meanwhile are
-                # to the version still serving. Save them now, so a restart
-                # straight after the error sees what the live windows hold.
-                await self._save_samples()
-
-    async def _plan_save_apply_held(
-        self, name: BackendName, plan: Callable[[], ReleaseEvent]
-    ) -> None:
         for _ in range(MAX_RELEASE_REPLANS):
             event = plan()
             before = self.releases.state[name]
@@ -516,8 +498,8 @@ class Gateway:
             if self.releases.state[name] is before:
                 self.releases.apply(saved)
                 # Replies that came back while the change was saved were to
-                # the old version, and `apply` cleared them from the windows.
-                self._drop_held_samples(name)
+                # the old version. `apply` cleared them from the windows; they
+                # are saved with the old epoch, which a restart drops.
                 logger.info(
                     "Operator %s %s: now %s",
                     event.action.replace("_", " "),
@@ -660,21 +642,6 @@ class Gateway:
                     "Could not save release changes (%s)", type(exc).__name__
                 )
 
-    @staticmethod
-    def _is_held(sample: MonitorSample, held: Collection[BackendName]) -> bool:
-        """Samples of a model in a release change wait, except rerouted
-        semantic ones: a release change keeps that history (`reset` only
-        clears the model's own window), so they are saved at once."""
-        return sample.model in held and sample.traffic != "rerouted"
-
-    def _drop_held_samples(self, name: BackendName) -> None:
-        self.controller.unsaved_samples = [
-            s for s in self.controller.unsaved_samples if not self._is_held(s, {name})
-        ]
-        self.semantic.unsaved = [
-            s for s in self.semantic.unsaved if not self._is_held(s, {name})
-        ]
-
     async def _save_samples(self) -> None:
         """Save new window samples, one batch at a time so the store keeps
         their order. If the store fails they are dropped, not retried: the
@@ -685,9 +652,7 @@ class Gateway:
             return
         async with self.sample_lock:
             samples = self.controller.unsaved_samples + self.semantic.unsaved
-            held = [s for s in samples if self._is_held(s, self.sample_hold)]
-            samples = [s for s in samples if not self._is_held(s, self.sample_hold)]
-            self.controller.unsaved_samples, self.semantic.unsaved = held, []
+            self.controller.unsaved_samples, self.semantic.unsaved = [], []
             if not samples:
                 return
             samples.sort(key=lambda s: s.at)
@@ -722,10 +687,23 @@ class Gateway:
             samples = await asyncio.wait_for(
                 self.store.recent_monitor_samples(per_window), self.store_timeout
             )
-            resets = await self._release_resets()
+            changes = await self._release_changes()
         except Exception as exc:
             logger.warning("Could not restore monitor state (%s)", type(exc).__name__)
             return
+        resets = {event.backend: event.at for event in changes}
+        # A sample from before the model's last saved deploy or rollback was
+        # taken on another version, whether it came back before or after the
+        # change was saved. Rerouted semantic samples are kept, as live.
+        epochs: dict[BackendName, int | None] = dict.fromkeys(self.controller.windows)
+        epochs.update({event.backend: event.revision for event in changes})
+        self.controller.epochs.update(epochs)
+        self.semantic.epochs.update(epochs)
+        samples = [
+            s
+            for s in samples
+            if s.traffic == "rerouted" or s.epoch == epochs.get(s.model)
+        ]
         cutoffs = self.controller.restore(
             interventions, samples, datetime.now(UTC), resets
         )
@@ -742,16 +720,14 @@ class Gateway:
                 len(self.controller.held),
             )
 
-    async def _release_resets(self) -> dict[BackendName, datetime]:
-        """When each model's windows were last cleared by a release change: a
-        deploy or a rollback, not a confirmation. Samples from before it
-        describe the version the model served then."""
+    async def _release_changes(self) -> list[ReleaseEvent]:
+        """Each model's last deploy or rollback, not a confirmation. Samples
+        from before it describe the version the model served then."""
         if not self.releases_loaded:
-            return {}
-        events = await asyncio.wait_for(
+            return []
+        return await asyncio.wait_for(
             self.store.latest_release_changes(), self.store_timeout
         )
-        return {event.backend: event.at for event in events}
 
     async def _save_interventions(self) -> None:
         if not self.controller.unsaved:

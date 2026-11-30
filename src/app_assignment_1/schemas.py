@@ -255,6 +255,10 @@ class MonitorSample(StrictModel):
         "ok", "format_failure", "call_error", "agree", "disagree", "no_signal"
     ]
     traffic: Literal["own", "rerouted"] | None = None
+    # The revision of the model's last deploy or rollback when the sample was
+    # taken, None before any. A restart drops a sample whose epoch is not the
+    # one the store ends on, so replies to a replaced version never come back.
+    epoch: int | None = None
 
 
 class Intervention(StrictModel):

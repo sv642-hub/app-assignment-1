@@ -589,6 +589,7 @@ def test_monitor_samples_keep_the_newest_per_window(make_store: MakeStore) -> No
             model="qwen3-1.7b",
             monitor="failure",
             outcome="call_error" if i == 0 else "ok",
+            epoch=None if i < 2 else 3,
         )
         for i in range(4)
     ] + [

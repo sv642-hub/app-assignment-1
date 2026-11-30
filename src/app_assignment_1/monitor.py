@@ -102,6 +102,8 @@ class Controller:
         # New window samples, waiting for the gateway to save them, so the
         # windows can be rebuilt after a restart (see `restore`).
         self.unsaved_samples: list[MonitorSample] = []
+        # Each model's release epoch, stamped on its samples (MonitorSample).
+        self.epochs: dict[BackendName, int | None] = dict.fromkeys(self.windows)
         # Called with a model's name when its cooldown ends, so other monitors
         # can start that model's window again too.
         self.on_reenable: list[Callable[[BackendName], None]] = []
@@ -306,7 +308,11 @@ class Controller:
             self.streak_start[name] = None
         self.unsaved_samples.append(
             MonitorSample(
-                at=datetime.now(UTC), model=name, monitor="failure", outcome=outcome
+                at=datetime.now(UTC),
+                model=name,
+                monitor="failure",
+                outcome=outcome,
+                epoch=self.epochs[name],
             )
         )
         failures = sum(item != "ok" for item in window)

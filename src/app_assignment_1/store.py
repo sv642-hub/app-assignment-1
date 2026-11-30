@@ -462,10 +462,19 @@ class PostgresStore:
             async with conn.cursor() as cur:
                 await cur.executemany(
                     "INSERT INTO monitor_samples"
-                    " (id, at, model, monitor, outcome, traffic)"
-                    " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                    " (id, at, model, monitor, outcome, traffic, epoch)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT (id) DO NOTHING",
                     [
-                        (s.id, s.at, s.model, s.monitor, s.outcome, s.traffic)
+                        (
+                            s.id,
+                            s.at,
+                            s.model,
+                            s.monitor,
+                            s.outcome,
+                            s.traffic,
+                            s.epoch,
+                        )
                         for s in items
                     ],
                 )
@@ -474,7 +483,7 @@ class PostgresStore:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 """
-                SELECT id, at, model, monitor, outcome, traffic FROM (
+                SELECT id, at, model, monitor, outcome, traffic, epoch FROM (
                     SELECT *, row_number() OVER (
                         PARTITION BY model, monitor, traffic ORDER BY seq DESC
                     ) AS newest
@@ -494,8 +503,9 @@ class PostgresStore:
                 monitor=monitor,
                 outcome=outcome,
                 traffic=traffic,
+                epoch=epoch,
             )
-            for id, at, model, monitor, outcome, traffic in rows
+            for id, at, model, monitor, outcome, traffic, epoch in rows
         ]
 
     async def save_release_events(self, items: Sequence[ReleaseEvent]) -> None:
