@@ -649,7 +649,9 @@ def cmd_escalation(args: argparse.Namespace) -> int:
     for row in rows:
         share = _fmt(row["large_share"], 2)
         print(
-            f"  {row['threshold']:<9.2f}  {_fmt(row['accuracy']):<8}  "
+            # As given, not rounded: real scores sit near 1, so thresholds
+            # such as 0.999 and 0.9999 must stay apart (the default is 2 places).
+            f"  {row['threshold']!s:<9}  {_fmt(row['accuracy']):<8}  "
             f"{_fmt(row['macro_f1']):<8}  {row['escalated']:>9} ({share})  "
             f"{row['gained']:>6}  {row['lost']:>4}"
         )
