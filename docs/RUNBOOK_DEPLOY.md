@@ -23,6 +23,8 @@ Not tested yet; each is a one-minute check.
 
 To keep `compose.real.yml` on every deploy, rollback and boot start, put `COMPOSE_EXTRA_FILES=compose.real.yml` in `env/deploy.env`. The scripts read the vLLM key from `~/.vllm_api_key` (`VLLM_KEY_FILE` changes the path), or from `APP_VLLM_API_KEY` if it is already exported. They fail with a clear message when neither exists, and never print the key.
 
+Before deploying, rolling back, or restoring a real-Qwen stack, unshelve the GPU host and verify that the configured model endpoints are reachable from the gateway. Readiness requires a reachable model. A GPU outage can trigger rollback even when the release or database restore succeeded.
+
 ## Deploy a release
 
 ```bash
@@ -84,6 +86,8 @@ deploy/restore.sh ~/backups/gateway-<time>.dump --yes
 ```
 
 It stops the gateway, takes a safety backup (`-pre-restore`; if that fails the gateway starts again and nothing is restored), replaces every table in one transaction (tables, views, sequences, functions and types a newer release added are dropped, so an older backup restores cleanly), starts the stack, waits for `/v1/ready` and prints the row counts. If the restore fails, the old data is untouched. If the restore works but the gateway does not become ready, the script puts the safety backup back, waits for ready again, and exits with an error naming both files.
+
+Keep client traffic paused through the final readiness check. The proxy starts during the 120-second readiness wait, so requests that write to the restored database during that window are lost if the script reapplies the safety backup. If the script reports that putting the safety backup back failed, check the database and gateway readiness separately. The backup may have been reapplied successfully while readiness still failed.
 
 ## Check readiness
 
