@@ -4,6 +4,7 @@ Committed results of finished experiment runs, so the numbers in the docs can be
 
 Rules for this folder:
 - **No message or reply text.** Messages are referred to by their row in a committed dataset (such as `source_row` in `data/banking77_split.csv`). The reply check's replies file (`results/replies*.jsonl`, from `scripts/evaluate_jev_order.py generate-replies`) holds reply text, so git ignores it; never force-add it.
+- Exception: `data/evaluation/fresh_300_e2e_results.csv` (from #163) is kept next to its synthetic fresh-set messages and does hold message and reply text (`customer_message`, `reply`). Those messages are written by the team, not real customers, so it is not a privacy problem, but it does not follow the rule above. Results from real or Banking77 messages never get an exception.
 - Never edit a committed run file. A new run gets new files and a new section.
 - Each section says the date, the command, the settings and what was measured. Do not claim more than the files show.
 
@@ -36,6 +37,6 @@ What it measured: 1,989 messages, each sent twice with `standard` first and twic
 | Tokens per call | about 3,119 |
 
 What it means:
-- The script's verdict is "flips exceed same-order disagreement": swapping the order changes the route a little more often than chance repeat noise, by under one point (about 7 extra flips per 1,000 messages).
-- There is no first-position bias: Jev picks the option listed first 50.0% of the time, and the `standard` rate barely moves between orders.
+- The script's verdict is "flips exceed same-order disagreement": swapping the order changes the route a little more often than chance repeat noise, by an estimated 0.73 pts (interval 0.35–1.13; about 7 extra flips per 1,000 messages).
+- No detectable aggregate first-position preference in the route chosen: Jev picks the option listed first 50.0% of the time (49.8–50.3), and the `standard` rate gap is 0.08 pts (−0.40 to 0.58). The probability does move a little: `p_standard` is 0.35 pts (0.14–0.56) higher when `standard` is listed first, and that interval excludes 0. It is too small to change routes beyond the 0.73-pt flip difference.
 - So order matters very little for routing, and the gateway's current order can stay. This covers the route question only, on dev-split messages; the intent answer and the reply check (#165) were not tested here.

@@ -804,7 +804,7 @@ Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routi
 
 ### Jev route-order result
 
-On November 29, 2026, `scripts/evaluate_jev_order.py` sent all 1,989 dev-split messages to the real Jev four times each, twice with the `standard` route option listed first and twice with `complex` first (7,956 calls, none failed). Swapping the order changed the route on 1.76% of messages (95% CI 1.28–2.26), against 1.03% (0.70–1.38) for two calls in the same order. The difference, 0.73 points (0.35–1.13), is real but small. Jev picked the option listed first 50.0% of the time, so there is no first-position bias, and the gateway's option order can stay. Only the route question was tested. Data, settings and the full summary: [`results/`](results/README.md).
+On November 29, 2026, `scripts/evaluate_jev_order.py` sent all 1,989 dev-split messages to the real Jev four times each, twice with the `standard` route option listed first and twice with `complex` first (7,956 calls, none failed). Swapping the order changed the route on 1.76% of messages (95% CI 1.28–2.26), against 1.03% (0.70–1.38) for two calls in the same order. The difference, 0.73 points (0.35–1.13), is real but small. Jev picked the option listed first 50.0% of the time (49.8–50.3), so there is no detectable first-position preference in the route chosen. The probability `p_standard` moved 0.35 points (0.14–0.56) towards the option listed first, too small to matter, so the gateway's option order can stay. Only the route question was tested. Data, settings and the full summary: [`results/`](results/README.md).
 
 ## Tests and project layout
 
