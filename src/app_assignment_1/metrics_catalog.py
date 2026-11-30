@@ -115,7 +115,7 @@ class Catalog(BaseModel):
         done: set[str] = set()
 
         def visit(name: str, path: list[str]) -> None:
-            """Walk one entry's `<<name>>` references and raise on a cycle."""
+            """Walk one metric's inserted metrics, raising if they form a cycle."""
             if name in path:
                 cycle = " -> ".join([*path[path.index(name) :], name])
                 raise ValueError(f"metrics insert each other: {cycle}")
