@@ -10,9 +10,10 @@
 #
 # A live restore stops the gateway, then takes a safety backup of what is there
 # now (label pre-restore; if it fails the gateway is started again and nothing is
-# restored), replaces the tables inside one transaction (so a bad file
-# leaves the old data in place), starts the stack again and waits for it to be
-# ready. It refuses to run without --yes: it overwrites request history.
+# restored), replaces every table inside one transaction (so a bad file
+# leaves the old data in place, and tables a newer release added do not survive an
+# older backup), starts the stack again and waits for it to be ready. If it does
+# not become ready, the safety backup is put back and the script fails. It refuses to run without --yes: it overwrites request history.
 set -euo pipefail
 # shellcheck source=deploy/common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -79,19 +80,49 @@ if ! safety=$("$ROOT/deploy/backup.sh" --label pre-restore | tail -n 1) || [ -z 
 fi
 say "Safety backup: $safety"
 
-# One transaction: either the whole backup is in, or the old data is untouched.
+# Replace the live tables with the contents of a dump, in one transaction: first
+# drop every table, view and sequence in the public schema, then load the dump.
+# Dropping first matters. pg_restore --clean only drops what the dump contains,
+# so restoring an older backup over a newer database left the newer tables
+# behind; the gateway then crashed on its first migration ("relation ... already
+# exists") and the restore looked successful. The schema itself (and the grants
+# on it) stays, and one failing statement rolls the whole thing back.
+DROP_ALL_SQL='DO $do$ DECLARE r record; BEGIN
+  FOR r IN SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = $$public$$ AND c.relkind IN ($$r$$, $$p$$, $$v$$, $$m$$, $$S$$)
+           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype IN ($$a$$, $$i$$)) LOOP
+    EXECUTE format($$DROP %s IF EXISTS public.%I CASCADE$$,
+      CASE r.relkind WHEN $$v$$ THEN $$VIEW$$ WHEN $$m$$ THEN $$MATERIALIZED VIEW$$
+                     WHEN $$S$$ THEN $$SEQUENCE$$ ELSE $$TABLE$$ END, r.relname);
+  END LOOP; END $do$;'
+replace_database() {
+    compose exec -T postgres sh -c \
+        '{ printf "%s\n" "$1"; pg_restore -U "$POSTGRES_USER" --no-owner -f - ; } |
+         psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -q -v ON_ERROR_STOP=1 --single-transaction -o /dev/null' \
+        _ "$DROP_ALL_SQL" <"$1"
+}
+
 say "Restoring $file"
-if ! compose exec -T postgres sh -c \
-    'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --single-transaction --exit-on-error' \
-    <"$file"; then
+if ! replace_database "$file"; then
     compose start gateway proxy || true
     log_line "action=restore file=$(basename "$file") safety=$(basename "$safety") result=failed"
-    die "pg_restore failed; the database is as it was. Safety backup: $safety"
+    die "the restore failed; the database is as it was. Safety backup: $safety"
 fi
 
+# The proof that a restore worked is a gateway that serves, not an exit code.
+# If it does not come up, put the safety backup back and say so.
 say "Starting the gateway"
-compose up -d --wait --wait-timeout 300 --no-build --pull never
-wait_ready 120 || die "restored, but $BASE_URL/v1/ready did not answer 200"
+if ! { compose up -d --wait --wait-timeout 300 --no-build --pull never && wait_ready 120; }; then
+    say "The gateway did not become ready on the restored data; putting the safety backup back" >&2
+    compose stop proxy gateway || true
+    if replace_database "$safety" &&
+        compose up -d --wait --wait-timeout 300 --no-build --pull never && wait_ready 120; then
+        log_line "action=restore file=$(basename "$file") safety=$(basename "$safety") result=failed reason=not-ready fallback=ok"
+        die "the gateway did not become ready after the restore, so the safety backup was put back and the old data is serving again. Backup that failed: $file"
+    fi
+    log_line "action=restore file=$(basename "$file") safety=$(basename "$safety") result=failed reason=not-ready fallback=failed"
+    die "the gateway did not become ready after the restore, and putting the safety backup back also failed. Restore by hand from $safety"
+fi
 counts=$(row_counts)
 say "Rows per table after the restore:"
 say "$counts" | sed 's/^/  /'

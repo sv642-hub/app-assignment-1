@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,12 @@ elif args[0] == "compose":
     marker = os.environ["FAKE_LOG"] + ".pgup"
     if " up " in line and line.endswith(" postgres"):
         open(marker, "w").close()
-    if " ps -a -q postgres" in line:
+    if os.environ.get("FAKE_REAL_PG") and ("pg_dump" in line or "pg_restore" in line):
+        # Run the script text for real, against a local Postgres.
+        import subprocess
+        i = args.index("sh") if "sh" in args else args.index("postgres") + 1
+        sys.exit(subprocess.run(args[i:], stdin=sys.stdin).returncode)
+    elif " ps -a -q postgres" in line:
         if os.environ.get("FAKE_PS_FAIL"):
             sys.exit(1)
         if os.environ.get("FAKE_NO_POSTGRES") and not os.path.exists(marker):
@@ -75,7 +81,11 @@ elif args[0] == "compose":
 
 FAKE_CURL = """#!/usr/bin/env bash
 echo "curl $*" >>"$FAKE_LOG"
-[ -z "${FAKE_NOT_READY:-}" ]
+[ -z "${FAKE_NOT_READY:-}" ] || exit 1
+# Not ready until the second restore (the safety backup going back in).
+if [ -n "${FAKE_NOT_READY_AFTER_RESTORE:-}" ]; then
+    [ "$(grep -c 'pg_restore -U .*-f - ;' "$FAKE_LOG")" -ge 2 ] || exit 1
+fi
 """
 
 FAKE_SCP = """#!/usr/bin/env bash
@@ -412,7 +422,7 @@ def test_restore_verify_uses_a_scratch_database_and_drops_it(env, dump):
     log = "\n".join(calls(env))
     assert "createdb" in log and "restore_check_" in log and "dropdb" in log
     # The live database is never the target of a verify.
-    assert "--clean" not in log
+    assert "-f - ;" not in log
     assert "schema_migrations" in result.stdout
     assert "action=restore-verify" in deploy_log(env)[0]
 
@@ -426,10 +436,10 @@ def test_live_restore_stops_the_gateway_before_the_safety_backup(env, dump):
     restored = next(
         i
         for i, c in enumerate(log)
-        if "pg_restore" in c and "--list" not in c and "--clean" in c
+        if "pg_restore" in c and "--list" not in c and "-f - ;" in c
     )
     assert stopped < dumped < restored
-    assert "--single-transaction" in log[restored]
+    assert "--single-transaction" in "\n".join(log[restored:])
     assert list(Path(env["BACKUP_DIR"]).glob("*-pre-restore.dump"))
     assert deploy_log(env)[-1].endswith("result=ok")
 
@@ -439,7 +449,7 @@ def test_a_failed_safety_backup_restores_nothing_and_restarts_the_gateway(env, d
     assert result.returncode != 0
     assert "nothing was restored" in result.stderr
     log = calls(env)
-    assert not any("--clean" in c for c in log)
+    assert not any("-f - ;" in c for c in log)
     stopped = next(i for i, c in enumerate(log) if " stop " in c + " ")
     started = next(i for i, c in enumerate(log) if " start " in c + " ")
     assert stopped < started
@@ -452,6 +462,152 @@ def test_a_failed_restore_starts_the_old_stack_and_names_the_safety_backup(env, 
     assert "the database is as it was" in result.stderr
     assert any(" start " in c + " " for c in calls(env))
     assert "result=failed" in deploy_log(env)[-1]
+
+
+def test_a_gateway_that_never_gets_ready_puts_the_safety_backup_back(env, dump):
+    result = run(
+        "restore.sh", env, str(dump), "--yes", FAKE_NOT_READY_AFTER_RESTORE="1"
+    )
+    assert result.returncode != 0
+    assert "safety backup was put back" in result.stderr
+    restores = [
+        c
+        for c in calls(env)
+        if "pg_restore" in c and "--list" not in c and "-f - ;" in c
+    ]
+    assert len(restores) == 2
+    assert "fallback=ok" in deploy_log(env)[-1]
+    assert "reason=not-ready" in deploy_log(env)[-1]
+
+
+def test_a_failed_fallback_says_so_and_names_the_safety_backup(env, dump):
+    result = run("restore.sh", env, str(dump), "--yes", FAKE_NOT_READY="1")
+    assert result.returncode != 0
+    assert "also failed" in result.stderr
+    assert "fallback=failed" in deploy_log(env)[-1]
+
+
+# --- restore against a real Postgres ----------------------------------------
+
+
+def _pg_bin(name: str) -> str | None:
+    found = sorted(Path("/usr/lib/postgresql").glob(f"*/bin/{name}"))
+    return str(found[-1]) if found else shutil.which(name)
+
+
+@pytest.fixture
+def local_pg():
+    """A throwaway Postgres cluster; skipped where the server binaries are missing."""
+    initdb, pg_ctl = _pg_bin("initdb"), _pg_bin("pg_ctl")
+    if not (initdb and pg_ctl and shutil.which("pg_restore") and shutil.which("psql")):
+        pytest.skip("needs a local Postgres server and client tools")
+    base = Path(tempfile.mkdtemp(prefix="pgtest"))
+    base.chmod(0o755)
+    data, sock, port = base / "data", base / "sock", "55439"
+    sock.mkdir()
+    prefix: list[str] = []
+    if os.geteuid() == 0:  # Postgres refuses to run as root
+        prefix = ["runuser", "-u", "postgres", "--"]
+        for d in (base, sock):
+            shutil.chown(d, "postgres")
+    user = "gw"
+    subprocess.run(
+        [*prefix, initdb, "-D", str(data), "-U", user, "-A", "trust"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            *prefix,
+            pg_ctl,
+            "-D",
+            str(data),
+            "-w",
+            "-l",
+            str(base / "log"),
+            "-o",
+            f"-p {port} -k {sock} -c listen_addresses=''",
+            "start",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    pg_env = {
+        "PGHOST": str(sock),
+        "PGPORT": port,
+        "POSTGRES_USER": user,
+        "POSTGRES_DB": "gw",
+    }
+    subprocess.run(
+        ["createdb", "-U", user, "gw"], check=True, env={**os.environ, **pg_env}
+    )
+    try:
+        yield pg_env
+    finally:
+        subprocess.run(
+            [*prefix, pg_ctl, "-D", str(data), "-m", "immediate", "stop"],
+            capture_output=True,
+        )
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _sql(pg_env: dict[str, str], sql: str) -> str:
+    out = subprocess.run(
+        ["psql", "-U", pg_env["POSTGRES_USER"], "-d", "gw", "-At", "-c", sql],
+        env={**os.environ, **pg_env},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout.strip()
+
+
+def test_restoring_an_older_backup_removes_tables_a_newer_release_added(
+    env, local_pg, tmp_path
+):
+    """The rehearsal bug: an older dump over a newer database left the newer
+    tables behind, and the gateway then crashed on its migration."""
+    _sql(
+        local_pg,
+        "CREATE TABLE schema_migrations (version int); "
+        "INSERT INTO schema_migrations VALUES (7); "
+        "CREATE TABLE requests (id int); INSERT INTO requests VALUES (1)",
+    )
+    old = tmp_path / "old.dump"
+    with old.open("wb") as fh:
+        subprocess.run(
+            ["pg_dump", "-Fc", "-U", local_pg["POSTGRES_USER"], "-d", "gw"],
+            env={**os.environ, **local_pg},
+            stdout=fh,
+            check=True,
+        )
+    # The newer release: a table the old dump knows nothing about, plus new data.
+    _sql(
+        local_pg,
+        "CREATE TABLE monitor_samples (id int); "
+        "CREATE VIEW v AS SELECT * FROM monitor_samples; "
+        "INSERT INTO schema_migrations VALUES (8); INSERT INTO requests VALUES (2)",
+    )
+    result = run(
+        "restore.sh", {**env, **local_pg, "FAKE_REAL_PG": "1"}, str(old), "--yes"
+    )
+    assert result.returncode == 0, result.stderr
+    assert _sql(
+        local_pg,
+        "SELECT string_agg(table_name, ',' ORDER BY table_name) "
+        "FROM information_schema.tables WHERE table_schema = 'public'",
+    ) == ("requests,schema_migrations")
+    assert _sql(local_pg, "SELECT string_agg(id::text, ',') FROM requests") == "1"
+    assert _sql(local_pg, "SELECT max(version) FROM schema_migrations") == "7"
+    # The safety backup still holds the newer state.
+    safety = next(Path(env["BACKUP_DIR"]).glob("*-pre-restore.dump"))
+    listing = subprocess.run(
+        ["pg_restore", "--list", str(safety)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "monitor_samples" in listing
 
 
 def test_restore_needs_an_existing_file(env, tmp_path):
