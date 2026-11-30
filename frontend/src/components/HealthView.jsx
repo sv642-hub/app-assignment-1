@@ -38,7 +38,7 @@ function useShortLog(rows, noun) {
   return [open ? rows : rows.slice(0, LOG_ROWS), button];
 }
 
-function ReleasesPanel({ releases, history }) {
+export function ReleasesPanel({ releases, history }) {
   const log = [...(history ?? [])].reverse();
   const [shown, showMore] = useShortLog(log, "release changes");
   return (
