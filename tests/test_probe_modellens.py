@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -405,14 +406,20 @@ class WordTokenizer(FakeTokenizer):
         return {"input_ids": [text[i : i + 3] for i in range(0, len(text), 3)]}
 
 
-def positions_extractor(tokenizer=None, layers=28):
+def fake_logprobs(logits, start, ids):
+    """Token j of the reply gets log probability -(j + 1) / 10."""
+    return [-(j + 1) / 10 for j in range(len(ids))]
+
+
+def positions_extractor(tokenizer=None, layers=28, lens=None):
     return ModelLensExtractor(
-        FakeLens(layers),
+        lens or FakeLens(layers),
         tokenizer or FakeTokenizer("t"),
         0,
         pool=fake_pool,
         to_batch=fake_batch,
         system_prompt="rules",
+        logprobs=fake_logprobs,
     )
 
 
@@ -437,19 +444,16 @@ def test_label_index_is_none_without_an_intent_value(reply):
     assert positions_extractor().label_token_index(reply) is None
 
 
-def test_extract_positions_reads_both_positions_in_one_pass():
+def test_extract_positions_reads_every_position_in_one_pass():
     lens = FakeLens()
-    extractor = ModelLensExtractor(
-        lens,
-        FakeTokenizer("t"),
-        0,
-        pool=fake_pool,
-        to_batch=fake_batch,
-        system_prompt="rules",
-    )
+    extractor = positions_extractor(lens=lens)
     reply = '{"intent": "ab", "reply": ""}'
     vectors = extractor.extract_positions("q", reply, [4, 8])
-    assert set(vectors) == {("last", 4), ("label", 4), ("last", 8), ("label", 8)}
+    assert set(vectors) == {
+        (position, layer)
+        for position in ("last", "label", "prompt")
+        for layer in (4, 8)
+    }
     assert lens.attached == ["model.layers.4", "model.layers.8"]
     # The fake lens gives each character its code: "last" is the closing "}",
     # "label" the "b" that ends the intent value.
@@ -457,11 +461,14 @@ def test_extract_positions_reads_both_positions_in_one_pass():
     assert vectors["label", 8] == [float(ord("b")), 1.0]
     # The same text `extract` reads, so `last` matches it.
     assert vectors["last", 4] == extractor.extract("q", reply)
+    # `prompt` is the last token before the reply: the "\n" that ends the
+    # template's "<|im_start|>assistant\n".
+    assert vectors["prompt", 4] == [float(ord("\n")), 1.0]
 
 
 def test_extract_positions_skips_label_without_an_intent_value():
     vectors = positions_extractor().extract_positions("q", "{}", [3])
-    assert set(vectors) == {("last", 3)}
+    assert set(vectors) == {("last", 3), ("prompt", 3)}
 
 
 def test_extract_positions_rejects_an_unknown_layer():
@@ -483,3 +490,75 @@ def test_extract_positions_rejects_non_finite_activations():
 def test_reply_token_texts_decode_each_token():
     extractor = positions_extractor(WordTokenizer("t"))
     assert extractor.reply_token_texts('{"a": 1}') == ['{"a', '": ', "1}"]
+
+
+def test_label_span_covers_every_token_of_the_value():
+    extractor = positions_extractor(WordTokenizer("t"))
+    reply = '{"intent": "card_arrival", "r": 1}'
+    # Tokens of three characters: '{"i' 'nte' 'nt"' ': "' 'car' 'd_a' 'rri'
+    # 'val' '", ' ...; the value runs from "car" (4) to "val" (7).
+    assert extractor.label_token_span(reply) == (4, 7)
+    assert extractor.label_token_index(reply) == 7
+
+
+def test_label_span_counts_a_token_that_also_holds_the_quote():
+    extractor = positions_extractor(WordTokenizer("t"))
+    # Tokens: '{"i' 'nte' 'nt"' ': "' 'x",' ...; the value "x" shares its token.
+    assert extractor.label_token_span('{"intent": "x", "r": 1}') == (4, 4)
+
+
+def test_read_scores_the_reply_with_the_models_own_probabilities():
+    extractor = positions_extractor()
+    reply = '{"intent": "ab"}'
+    reading = extractor.read("q", reply, [2])
+    # One token per character: "a" and "b" are tokens 12 and 13, with log
+    # probabilities -1.3 and -1.4 from the fake.
+    assert reading.confidences["label_joint"] == pytest.approx(math.exp(-2.7))
+    assert reading.confidences["label_mean"] == pytest.approx(math.exp(-1.35))
+    assert reading.confidences["label_min"] == pytest.approx(math.exp(-1.4))
+    mean = -sum((j + 1) / 10 for j in range(len(reply))) / len(reply)
+    assert reading.confidences["reply_mean"] == pytest.approx(math.exp(mean))
+    assert set(reading.vectors) == {("last", 2), ("label", 2), ("prompt", 2)}
+
+
+def test_read_gives_only_the_reply_score_without_a_label():
+    reading = positions_extractor().read("q", "{}", [2])
+    assert set(reading.confidences) == {"reply_mean"}
+
+
+def test_logprobs_get_the_logits_and_the_reply_start():
+    seen = {}
+
+    def recording(logits, start, ids):
+        seen.update(logits=logits, start=start, ids=ids)
+        return [-0.5] * len(ids)
+
+    lens = FakeLens()
+    lens.run = lambda tokens: "the logits"
+    extractor = ModelLensExtractor(
+        lens,
+        FakeTokenizer("t"),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        system_prompt="rules",
+        logprobs=recording,
+    )
+    lens.get_layer_activation = lambda name: FakeActivation([[1.0, 1.0]] * 200)
+    extractor.read("q", "{}", [0])
+    prefix, _ = extractor.format_parts("q", "{}")
+    assert seen == {"logits": "the logits", "start": len(prefix), "ids": ["{", "}"]}
+
+
+@pytest.mark.parametrize("bad", [[0.1], [float("nan")], []])
+def test_read_refuses_impossible_log_probabilities(bad):
+    extractor = ModelLensExtractor(
+        FakeLens(),
+        FakeTokenizer(),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        logprobs=lambda logits, start, ids: bad,
+    )
+    with pytest.raises(ValueError, match="Log probabilities"):
+        extractor.read("q", '{"intent": "a"}', [0])

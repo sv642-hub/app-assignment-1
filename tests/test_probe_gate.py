@@ -13,6 +13,7 @@ from app_assignment_1.config import get_settings
 from app_assignment_1.evaluation import Message, parse_labelled_csv, sha256
 from app_assignment_1.labels import load_labels
 from app_assignment_1.probe import GateReport
+from app_assignment_1.probe_modellens import Reading
 
 ROOT = Path(__file__).resolve().parents[1]
 CSV = ROOT / "data" / "banking77_split.csv"
@@ -75,7 +76,9 @@ def write_run(path, split, messages, correct, **header_change):
 
 
 class FakeExtractor:
-    """Layer 8's `label` vector carries correctness; everything else is noise."""
+    """Layer 8's `label` vector carries correctness; `last` and `prompt` are
+    noise. Of the token confidence candidates, `label_min` carries a little
+    signal and the others none."""
 
     mocked = False
 
@@ -84,18 +87,28 @@ class FakeExtractor:
         self.rng = random.Random(0)
         self.calls = 0
 
-    def extract_positions(self, prompt, reply, layers):
+    def read(self, prompt, reply, layers):
         self.calls += 1
+        right = self.correct[prompt]
         vectors = {}
+        has_label = '"intent": ""' not in reply
         for layer in layers:
             vectors["last", layer] = [self.rng.gauss(0, 1) for _ in range(4)]
-            if '"intent": ""' in reply:
+            vectors["prompt", layer] = [self.rng.gauss(0, 1) for _ in range(4)]
+            if not has_label:
                 continue
             signal = [self.rng.gauss(0, 1) for _ in range(4)]
             if layer == 8:
-                signal[0] += 3.0 if self.correct[prompt] else -3.0
+                signal[0] += 3.0 if right else -3.0
             vectors["label", layer] = signal
-        return vectors
+        confidences = {"reply_mean": self.rng.random()}
+        if has_label:
+            confidences |= {
+                "label_joint": self.rng.random(),
+                "label_mean": self.rng.random(),
+                "label_min": min(1.0, 0.3 * right + 0.7 * self.rng.random()),
+            }
+        return Reading(vectors, confidences)
 
     def reply_token_texts(self, reply):
         return list(reply)
@@ -138,8 +151,11 @@ def test_extract_saves_activations_and_no_text(runs):
         "row",
         "correct",
         "predicted_unknown",
+        "predicted",
         "confidence",
-        *(f"{p}_{layer}" for p in ("last", "label") for layer in (4, 8, 12)),
+        *(f"conf_{c}" for c in ("label_joint", "label_mean", "label_min")),
+        "conf_reply_mean",
+        *(f"{p}_{layer}" for p in ("last", "label", "prompt") for layer in (4, 8, 12)),
     }
     assert arrays["label_8"].shape == (140, 4)
     assert arrays["label_8"].dtype == np.float16
@@ -167,6 +183,9 @@ def test_extract_counts_token_mismatches_and_missing_labels(runs):
     assert meta["token_mismatches"] == 1
     assert meta["label_missing"] == 1
     assert np.isnan(arrays["label_8"][1]).all()
+    # No label, so no label confidences either; the reply score is still there.
+    assert np.isnan(arrays["conf_label_joint"][1])
+    assert np.isfinite(arrays["conf_reply_mean"][1])
 
 
 def test_gate_picks_the_layer_on_train_and_passes_a_real_signal(runs, capsys):
@@ -190,14 +209,88 @@ def test_gate_picks_the_layer_on_train_and_passes_a_real_signal(runs, capsys):
     assert "primary: layer 8" in capsys.readouterr().out
 
 
-def test_gate_fails_when_only_the_last_token_is_read(runs):
+def write_large(path, dev_path, right):
+    """A large-model run of the same dev split; `right(row)` says if it was."""
+    lines = dev_path.read_text().splitlines()
+    header = json.loads(lines[0]) | {"target": "large", "completions": False}
+    out = [json.dumps(header)]
+    for line in lines[1:]:
+        item = json.loads(line)
+        predicted = item["gold"] if right(item["row"]) else "unknown"
+        out.append(
+            json.dumps(
+                {
+                    "type": "item",
+                    "row": item["row"],
+                    "gold": item["gold"],
+                    "predicted": predicted,
+                    "error": None,
+                }
+            )
+        )
+    path.write_text("\n".join(out) + "\n")
+
+
+def test_gate_controls(runs, capsys):
     tmp, correct = runs
     extract(tmp / "train.jsonl", tmp / "train.npz", correct)
     extract(tmp / "dev.jsonl", tmp / "dev.npz", correct)
-    out = tmp / "gate.json"
-    argv = ["gate", str(tmp / "train.npz"), str(tmp / "dev.npz"), "--position"]
-    assert probe_gate.main([*argv, "last", "--out", str(out), "--steps", "100"]) == 0
-    assert not json.loads(out.read_text())["primary"]["report"]["passed"]
+    write_large(tmp / "large.jsonl", tmp / "dev.jsonl", lambda row: True)
+    out, probe = tmp / "gate.json", tmp / "probe.npz"
+    argv = ["gate", str(tmp / "train.npz"), str(tmp / "dev.npz"), "--steps", "200"]
+    argv += ["--large", str(tmp / "large.jsonl"), "--probe-out", str(probe)]
+    assert probe_gate.main([*argv, "--out", str(out)]) == 0
+    controls = json.loads(out.read_text())["controls"]
+    # The prompt position carries no signal here, so its probe cannot pass.
+    assert controls["prompt_position"]["report"]["run_info"]["pooling"] == (
+        "prompt token"
+    )
+    assert not controls["prompt_position"]["report"]["passed"]
+    # The strongest candidate is picked on train, then gated on dev.
+    token = controls["token_confidence"]
+    assert token["strongest_on_train"] == "conf_label_min"
+    assert set(token["train_auroc"]) == {
+        "confidence",
+        "conf_label_joint",
+        "conf_label_mean",
+        "conf_label_min",
+        "conf_reply_mean",
+    }
+    assert token["gate"]["report"]["run_info"]["token_confidence_method"].startswith(
+        "lowest probability"
+    )
+    assert token["vllm_agreement"]["rows"] == 140
+    # A probe that reads correctness beats the prior and stays strong within
+    # each predicted intent.
+    assert controls["within_intent"]["probe_auroc"] > 0.9
+    curve = {row["rate"]: row for row in controls["escalation_curve"]}
+    assert curve[0.5]["probe_wrong_caught"] > curve[0.5]["token_wrong_caught"]
+    # The large model is always right here, so escalating the probe's lowest
+    # scores raises accuracy more than escalating token confidence's.
+    routed = controls["routing"]
+    assert routed["best_possible"] == 1.0
+    assert routed["escalation_hurts"] == 0
+    by_rate = {row["rate"]: row for row in routed["curve"]}
+    assert by_rate[0.3]["probe_accuracy"] > by_rate[0.3]["token_accuracy"]
+    assert by_rate[0.3]["probe_accuracy"] > routed["small_accuracy"]
+    with np.load(probe) as saved:
+        assert saved["weights"].shape == (4,)
+        assert json.loads(str(saved["meta"]))["layer"] == 8
+    printed = capsys.readouterr().out
+    assert "strongest on train: conf_label_min" in printed
+    assert "routing: small" in printed
+
+
+def test_routing_refuses_a_run_of_another_split(runs):
+    tmp, correct = runs
+    extract(tmp / "train.jsonl", tmp / "train.npz", correct)
+    extract(tmp / "dev.jsonl", tmp / "dev.npz", correct)
+    write_large(tmp / "large.jsonl", tmp / "train.jsonl", lambda row: True)
+    argv = ["gate", str(tmp / "train.npz"), str(tmp / "dev.npz"), "--steps", "50"]
+    with pytest.raises(SystemExit, match="same dev split"):
+        probe_gate.main(
+            [*argv, "--large", str(tmp / "large.jsonl"), "--out", str(tmp / "g.json")]
+        )
 
 
 def test_gate_refuses_the_same_split_twice(runs):
@@ -224,14 +317,28 @@ def test_build_set_drops_repeats_and_prompts_in_the_other_set():
             [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [np.nan, np.nan]], np.float16
         ),
     }
-    examples, vectors, dropped = probe_gate.build_set(
+    examples, vectors, indices, dropped = probe_gate.build_set(
         arrays, messages, "label_8", exclude={"exchange rate?"}
     )
     assert [e.prompt for e in examples] == ["Where is my card?"]
     assert vectors == [[1.0, 0.0]]
-    assert dropped == {"no_label": 1, "in_other_set": 1, "repeated": 1, "unknown": 0}
-    _, _, dropped = probe_gate.build_set(arrays, messages, "label_8", skip_unknown=True)
+    assert indices == [0]
+    assert dropped == {
+        "no_label": 1,
+        "no_confidence": 0,
+        "in_other_set": 1,
+        "repeated": 1,
+        "unknown": 0,
+    }
+    *_, dropped = probe_gate.build_set(arrays, messages, "label_8", skip_unknown=True)
     assert dropped["unknown"] == 1
+    arrays["conf_label_min"] = np.array([np.nan, 0.5, 0.5, 0.5])
+    examples, *_, dropped = probe_gate.build_set(
+        arrays, messages, "label_8", confidence="conf_label_min"
+    )
+    # Row 0 has no score there, so row 1, its repeat, is kept instead.
+    assert [e.token_confidence for e in examples] == [0.5, 0.5]
+    assert dropped["no_confidence"] == 1
 
 
 @pytest.mark.parametrize(
