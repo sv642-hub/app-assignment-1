@@ -116,14 +116,15 @@ uv run python scripts/probe_gate.py gate data/cache/probe/train.npz \
     data/cache/probe/dev.npz --out eval/probe-gate.json
 ```
 
-`extract` checks that the completions file is a real small-model run with `--save-completion` on the same split file (its SHA-256), skips failed calls, and saves layers 4, 8, 12, 14, 16, 18, 20, 22, 24 and 27 (`--layers` to change) at both positions as float16, with each row's number, label and token confidence. The `.npz` holds no text; `data/cache/` is ignored by git. It also counts the replies whose re-encoded tokens differ from the ones vLLM generated (the token check above) and prints a warning if any do.
+`extract` checks that the completions file is a real small-model run with `--save-completion` on the same split file (its SHA-256), and that its system prompt is the one this checkout builds: by the run's `system_prompt_sha256`, or for older runs without it by `option_set_version`, which covers the labels but not the policy cards. Otherwise it stops and asks for the run's commit. It skips failed calls, and saves layers 4, 8, 12, 14, 16, 18, 20, 22, 24 and 27 (`--layers` to change) at both positions as float16, with each row's number, label and token confidence. The `.npz` holds no text; `data/cache/` is ignored by git. It also counts the replies whose re-encoded tokens differ from the ones vLLM generated (the token check above) and prints a warning if any do.
 
 `gate`, with the `label` position by default:
 
-1. Drops replies without an intent value, later copies of a repeated prompt, and train prompts that are also in dev, and counts each.
-2. Picks the layer and the L2 penalty (0.001, 0.01, 0.1 or 1) by 5-fold stratified cross-validation AUROC on train only (`probe_fit.choose_layer`).
-3. Runs `run_gate` once on dev with that layer, fitting the probe with `probe_fit.fit_probe`: logistic regression in numpy, on standardized features, folded back to the raw vector.
-4. Runs the same gate again without the replies the model called `unknown` (see "Proposed decisions"). If that leaves too few of a class, it records why instead.
+1. Refuses unless the first file is the `train` split and the second `dev`, both were served as `qwen3-1.7b` (the small model in `config/backends.json`), and both have the same prompt hash and option set. vLLM reports only the served name, so the weights' revision is not checked; the result says so (`served_revision`).
+2. Drops replies without an intent value, rows with an infinite activation (a float16 overflow, counted apart as `non_finite`), later copies of a repeated prompt, and train prompts that are also in dev, and counts each.
+3. Picks the layer and the L2 penalty (0.001, 0.01, 0.1 or 1) by 5-fold stratified cross-validation AUROC on train only (`probe_fit.choose_layer`).
+4. Runs `run_gate` once on dev with that layer, fitting the probe with `probe_fit.fit_probe`: logistic regression in numpy, on standardized features, folded back to the raw vector.
+5. Runs the same gate again without the replies the model called `unknown` (see "Proposed decisions"). If that leaves too few of a class, it records why instead.
 
 The output JSON has both `GateReport`s, the cross-validation table, the counts of what was dropped, and what `extract` recorded. Only the primary report decides the gate. Token confidence is the one score the gateway uses today (the joint probability of the intent label's tokens), not the strongest of the candidates listed below; the other candidates are not saved by the dev run.
 
@@ -150,7 +151,7 @@ A second GPU pass saved two more things: the activation at the last token before
 - **Token confidence candidates**, AUROC on train: the gateway's joint label probability from vLLM 0.686, the mean over the label's tokens 0.686, the joint and the lowest from the model's logits 0.670 each, and the mean over every reply token 0.533. The gateway's score ties for the strongest, so the primary gate already compares with it, and no second gate was run.
 - **The two engines' label probabilities:** over the 1,986 dev replies, the median gap between the joint label probability from transformers and from vLLM is 0.00002, but 11% differ by more than 0.05 (95th percentile 0.15). Same weights and tokens; different numerics in bf16.
 - **Escalation curve** (dev): escalating the lowest-scored replies, the probe sends 10.5%, 21.1%, 42.1%, 62.6% and 94.7% of the wrong replies to the large model at escalation rates of 5%, 10%, 20%, 30% and 50%; token confidence sends 8.6%, 15.8%, 30.2%, 43.5% and 64.7%. About 47% of the small model's dev replies are wrong, so up to 20% the probe is at the most possible: every reply it escalates is a wrong one.
-- **Routing with Qwen3-4B** (the dev run of 2026-12-01, accuracy 0.643): on the 1,986 replies, the small model alone is right on 0.526 and the large model alone on 0.642; the best any router could do is 0.695. Escalating would fix 336 replies and break 105. Accuracy when escalating the lowest-scored replies:
+- **Routing with Qwen3-4B** (the dev run of 2026-12-01, accuracy 0.642): on the 1,986 replies, the small model alone is right on 0.526 and the large model alone on 0.642; the best any router could do is 0.695. Escalating would fix 336 replies and break 105. Accuracy when escalating the lowest-scored replies:
 
 | Escalated | 5% | 10% | 20% | 30% | 50% |
 |---|---|---|---|---|---|

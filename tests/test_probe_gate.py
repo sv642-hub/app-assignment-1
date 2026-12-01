@@ -13,7 +13,7 @@ from app_assignment_1.config import get_settings
 from app_assignment_1.evaluation import Message, parse_labelled_csv, sha256
 from app_assignment_1.labels import load_labels
 from app_assignment_1.probe import GateReport
-from app_assignment_1.probe_modellens import Reading
+from app_assignment_1.probe_modellens import Reading, gateway_system_prompt
 
 ROOT = Path(__file__).resolve().parents[1]
 CSV = ROOT / "data" / "banking77_split.csv"
@@ -52,7 +52,12 @@ def write_run(path, split, messages, correct, **header_change):
         "mocked": False,
         "model": "qwen3-1.7b",
         "git_commit": "abc",
+        "system_prompt_sha256": sha256(gateway_system_prompt().encode()),
+        "option_set_version": load_labels(
+            get_settings().labels_path
+        ).option_set_version,
     } | header_change
+    header = {key: value for key, value in header.items() if value is not None}
     lines = [json.dumps(header)]
     for index, message in enumerate(messages):
         # Wrong replies are either `unknown` or another intent, as on real data.
@@ -325,6 +330,7 @@ def test_build_set_drops_repeats_and_prompts_in_the_other_set():
     assert indices == [0]
     assert dropped == {
         "no_label": 1,
+        "non_finite": 0,
         "no_confidence": 0,
         "in_other_set": 1,
         "repeated": 1,
@@ -349,6 +355,15 @@ def test_build_set_drops_repeats_and_prompts_in_the_other_set():
         ({"mocked": True}, "not a real small-model run"),
         ({"dataset_sha256": "0" * 64}, "not the file the run used"),
         ({"dataset": "fresh"}, "not a split"),
+        ({"system_prompt_sha256": "0" * 64}, "different system prompt"),
+        (
+            {"system_prompt_sha256": None, "option_set_version": "labels-old"},
+            "different label set",
+        ),
+        (
+            {"system_prompt_sha256": None, "option_set_version": None},
+            "no prompt hash or option set version",
+        ),
     ],
 )
 def test_extract_refuses_the_wrong_run(tmp_path, change, match):
@@ -385,3 +400,67 @@ def test_secondary_gate_records_why_it_could_not_run(runs, capsys):
     assert "Each class" in result["without_unknown"]["error"]
     assert result["primary"]["report"]["passed"]
     assert "without_unknown: not run" in capsys.readouterr().out
+
+
+def test_extract_falls_back_to_the_option_set_and_says_so(runs):
+    tmp, correct = runs
+    messages = split_messages("dev", 3)
+    path = tmp / "old.jsonl"
+    write_run(path, "dev", messages, correct, system_prompt_sha256=None)
+    extract(path, tmp / "old.npz", correct)
+    meta, _ = probe_gate.load_set(tmp / "old.npz")
+    assert meta["prompt_check"].startswith("option_set_version")
+    assert meta["served_revision"].startswith("not checked")
+
+
+def test_gate_refuses_train_and_dev_swapped(runs):
+    tmp, correct = runs
+    extract(tmp / "train.jsonl", tmp / "train.npz", correct)
+    extract(tmp / "dev.jsonl", tmp / "dev.npz", correct)
+    argv = ["gate", str(tmp / "dev.npz"), str(tmp / "train.npz")]
+    with pytest.raises(SystemExit, match="first file must be train"):
+        probe_gate.main([*argv, "--out", str(tmp / "g.json")])
+
+
+def resave(path, **meta_change):
+    """Rewrite a saved `.npz` with some meta fields changed."""
+    meta, arrays = probe_gate.load_set(path)
+    np.savez_compressed(path, meta=np.array(json.dumps(meta | meta_change)), **arrays)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"served_model": "qwen3-4b"}, "both be replies from qwen3-1.7b"),
+        ({"served_model": None}, "both be replies from qwen3-1.7b"),
+        ({"system_prompt_sha256": "0" * 64}, "differ in system_prompt_sha256"),
+        ({"option_set_version": "labels-old"}, "differ in option_set_version"),
+    ],
+)
+def test_gate_refuses_runs_from_another_model_or_prompt(runs, change, match):
+    tmp, correct = runs
+    extract(tmp / "train.jsonl", tmp / "train.npz", correct)
+    extract(tmp / "dev.jsonl", tmp / "dev.npz", correct)
+    resave(tmp / "dev.npz", **change)
+    argv = ["gate", str(tmp / "train.npz"), str(tmp / "dev.npz")]
+    with pytest.raises(SystemExit, match=match):
+        probe_gate.main([*argv, "--out", str(tmp / "g.json")])
+
+
+def test_small_model_name_matches_the_backends_config():
+    assert probe_gate.small_model_name() == "qwen3-1.7b"
+
+
+def test_build_set_counts_an_overflow_apart_from_a_missing_label():
+    messages = {0: Message(0, "a", "card_arrival"), 1: Message(1, "b", "card_arrival")}
+    arrays = {
+        "row": np.array([0, 1]),
+        "correct": np.array([True, False]),
+        "predicted_unknown": np.array([False, False]),
+        "confidence": np.array([0.1, 0.2]),
+        # A value past float16's largest (65,504) is saved as inf.
+        "label_8": np.array([[np.inf, 0.0], [np.nan, np.nan]], np.float16),
+    }
+    examples, *_, dropped = probe_gate.build_set(arrays, messages, "label_8")
+    assert examples == []
+    assert (dropped["non_finite"], dropped["no_label"]) == (1, 1)

@@ -65,6 +65,7 @@ from app_assignment_1.probe_modellens import (
     DEFAULT_MODEL,
     DEFAULT_REVISION,
     POSITIONS,
+    gateway_system_prompt,
 )
 from app_assignment_1.schemas import ChatRequest
 
@@ -88,6 +89,12 @@ CONFIDENCE_METHODS = {
     "conf_reply_mean": "mean log probability of every reply token, "
     "exponentiated, from the model's logits",
 }
+# vLLM reports only the served name, not the weights' revision; the revision
+# is pinned in compose.gpu.yml and assumed, not checked.
+SERVED_REVISION = (
+    f"not checked: vLLM reports only the served name; {DEFAULT_REVISION} is "
+    "the revision compose.gpu.yml pins"
+)
 # The share of replies escalated, for the escalation curve.
 ESCALATION_RATES = (0.05, 0.1, 0.2, 0.3, 0.5)
 
@@ -120,6 +127,38 @@ def read_run(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if header is None:
         raise SystemExit(f"{path} has no run header")
     return header, [items[row] for row in sorted(items)]
+
+
+def small_model_name() -> str:
+    """The small model's served name, the first entry in the backends config."""
+    backends = json.loads(get_settings().backends_path.read_text(encoding="utf-8"))
+    return str(backends[0]["name"])
+
+
+def check_prompt(path: Path, header: dict[str, Any]) -> dict[str, Any]:
+    """Refuse a run whose system prompt differs from the one `extract` would
+    rebuild from this checkout, since the activations would then come from a
+    prompt vLLM never saw. Uses the run's prompt hash when it has one, else
+    its labels' option set version (which leaves the policy cards unchecked).
+    Returns what was checked, for the meta."""
+    prompt_sha = sha256(gateway_system_prompt().encode())
+    labels_version = load_labels(get_settings().labels_path).option_set_version
+    fix = "check out the run's commit before extracting"
+    if header.get("system_prompt_sha256"):
+        if header["system_prompt_sha256"] != prompt_sha:
+            raise SystemExit(f"{path} used a different system prompt; {fix}")
+        checked = "system_prompt_sha256"
+    elif header.get("option_set_version"):
+        if header["option_set_version"] != labels_version:
+            raise SystemExit(f"{path} used a different label set; {fix}")
+        checked = "option_set_version (labels only; policy cards not checked)"
+    else:
+        raise SystemExit(f"{path} records no prompt hash or option set version")
+    return {
+        "system_prompt_sha256": prompt_sha,
+        "option_set_version": labels_version,
+        "prompt_check": checked,
+    }
 
 
 def load_messages(csv_path: Path, header: dict[str, Any]) -> dict[int, Message]:
@@ -160,6 +199,7 @@ def extract(args: argparse.Namespace, extractor: Any = None) -> int:
     """Save activations for one completions file. `extractor` is for tests."""
     header, items = read_completions(args.completions)
     messages = load_messages(args.dataset_csv, header)
+    prompt = check_prompt(args.completions, header)
     items = [item for item in items if usable(item)]
     if args.limit:
         items = items[: args.limit]
@@ -205,6 +245,8 @@ def extract(args: argparse.Namespace, extractor: Any = None) -> int:
         "run_git_commit": header.get("git_commit"),
         "model": f"{DEFAULT_MODEL}@{DEFAULT_REVISION}",
         "served_model": header.get("model"),
+        "served_revision": SERVED_REVISION,
+        **prompt,
         "layers": list(layers),
         "positions": list(POSITIONS),
         "confidences": list(CONFIDENCES),
@@ -267,9 +309,11 @@ def build_set(
     """Examples, their vectors and their indices in `arrays`, for one
     position and layer, scored with the `confidence` array.
 
-    Drops rows with no vector there (no intent value in the reply), with no
-    score in `confidence`, prompts in `exclude`, and later copies of a
-    repeated prompt; counts each.
+    Drops rows with no vector there (no intent value in the reply, saved as
+    all NaN), rows whose vector has an infinite or partly missing value (a
+    float16 overflow, counted apart as `non_finite`), rows with no score in
+    `confidence`, prompts in `exclude`, and later copies of a repeated
+    prompt; counts each.
     """
     examples: list[ProbeExample] = []
     vectors: list[list[float]] = []
@@ -277,6 +321,7 @@ def build_set(
     seen: set[str] = set()
     dropped = {
         "no_label": 0,
+        "non_finite": 0,
         "no_confidence": 0,
         "in_other_set": 0,
         "repeated": 0,
@@ -287,8 +332,11 @@ def build_set(
             dropped["unknown"] += 1
             continue
         vector = arrays[key][index].astype(np.float64)
-        if not np.isfinite(vector).all():
+        if np.isnan(vector).all():
             dropped["no_label"] += 1
+            continue
+        if not np.isfinite(vector).all():
+            dropped["non_finite"] += 1
             continue
         score = float(arrays[confidence][index])
         if not math.isfinite(score):
@@ -638,8 +686,22 @@ def gate(args: argparse.Namespace) -> int:
         raise SystemExit("train and dev come from different split files")
     if train_meta["dataset"] == dev_meta["dataset"]:
         raise SystemExit("train and dev are the same split")
+    if not str(train_meta["dataset"]).endswith(":train"):
+        raise SystemExit(f"the first file must be train, not {train_meta['dataset']}")
+    if not str(dev_meta["dataset"]).endswith(":dev"):
+        raise SystemExit(f"the second file must be dev, not {dev_meta['dataset']}")
     if train_meta["model"] != dev_meta["model"]:
         raise SystemExit("train and dev were read from different models")
+    expected = small_model_name()
+    served = (train_meta.get("served_model"), dev_meta.get("served_model"))
+    if served != (expected, expected):
+        raise SystemExit(
+            f"train and dev must both be replies from {expected}; "
+            f"they are from {served[0]} and {served[1]}"
+        )
+    for key in ("system_prompt_sha256", "option_set_version"):
+        if train_meta.get(key) != dev_meta.get(key):
+            raise SystemExit(f"train and dev differ in {key}")
     sets = Sets(
         train=train_arrays,
         dev=dev_arrays,
@@ -680,6 +742,7 @@ def gate(args: argparse.Namespace) -> int:
             lambda: gate_once(sets, "label", skip_unknown=True)[0]
         ),
         "controls": controls,
+        "served_revision": SERVED_REVISION,
         "extract": {"train": train_meta, "dev": dev_meta},
     }
     if args.probe_out:
