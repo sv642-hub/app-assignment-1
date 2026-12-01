@@ -171,6 +171,35 @@ Two runners exist; use `scripts/probe_gate.py` for the gate.
 - **`scripts/probe_gate.py`** made the result above. It fits on every usable train reply (7,958), saves several layers and positions once (`extract`), and picks the layer and penalty by cross-validation on train. It checks the split file's SHA-256, the small target, the dataset names on both files and their option set (see `gate`).
 - **`scripts/run_probe.py`** (#181) runs the real-model smoke test (two prompts give different vectors; the reply's suffix does not change the intent-token input), which `probe_gate.py` does not. Its `gate` is a smaller, pre-registered recipe: a 385-message train sample (five per intent, seed 6700), layer 14 and `intent_last` pooling, with no layer choice. It checks the split hash, a prompt fingerprint and vLLM's token boundaries. It has not been run on real captures, and its result would not replace the one above.
 
+## Live spike (#185, option A)
+
+Option A reads the activations from vLLM itself, with its hidden-state extraction (`--speculative-config` with `extract_hidden_states`, and `--kv-transfer-config` with `ExampleHiddenStatesConnector`), instead of a second forward pass. Before building anything, a spike checks on the dev split that it is safe and gives the same vectors. Not run yet; nothing here is measured.
+
+- `compose.gpu-spike.yml`: a second Qwen3-1.7B with extraction on, at layer IDs 15, 16 and 17 (the docs do not say whether IDs count from 0), bound to the GPU host's loopback at port 8003. It needs `vllm-large` stopped, for about an hour; the served `vllm-small` is not touched. Each request's states go to `/dev/shm/probe-spike` (RAM).
+- `scripts/spike_hidden_states.py run` resends the saved dev run's messages through the gateway's own `VLLMBackend`, adding only `kv_transfer_params`. For each reply it reads vLLM's file, keeps the vector at the intent label's last token, and deletes the file at once. Run it again with `--no-extract` against the served `vllm-small` (a few hundred rows) as the control: how much a plain rerun moves on its own.
+- `compare` reports, against the saved run and the control: identical replies, tokens and intents, and token confidence gaps; which vLLM layer ID matches transformers' `model.layers.16` (cosine similarity on rows whose reply is unchanged); the saved probe's AUROC on vLLM's vectors next to its AUROC on transformers' and token confidence's; and latency and file size.
+
+Option A goes ahead only if extraction changes the replies no more than the control does, a layer ID matches, and the probe keeps its AUROC. Otherwise option B. To run it, on the GPU host, from the probe checkout:
+
+```bash
+mkdir -p /dev/shm/probe-spike
+(cd ~/app-assignment-1 && docker compose -f compose.gpu.yml --env-file env/gpu.env -p smart-gateway-gpu stop vllm-large)
+docker compose -f compose.gpu-spike.yml --env-file ~/app-assignment-1/env/gpu.env -p probe-spike up -d --wait
+export VLLM_API_KEY="$(sed -n 's/^VLLM_API_KEY=//p' ~/app-assignment-1/env/gpu.env)"
+uv run --extra probe python scripts/spike_hidden_states.py run eval/dev-small-completions.jsonl \
+    --base-url http://127.0.0.1:8003 --out eval/spike-dev-completions.jsonl \
+    --vectors data/cache/probe/spike-dev.npz
+docker compose -f compose.gpu-spike.yml --env-file ~/app-assignment-1/env/gpu.env -p probe-spike down
+(cd ~/app-assignment-1 && docker compose -f compose.gpu.yml --env-file env/gpu.env -p smart-gateway-gpu start vllm-large)
+uv run --extra probe python scripts/spike_hidden_states.py run eval/dev-small-completions.jsonl \
+    --base-url http://GPU_PRIVATE_IP:8001 --no-extract --limit 400 \
+    --out eval/control-dev-completions.jsonl
+uv run python scripts/spike_hidden_states.py compare eval/dev-small-completions.jsonl \
+    --spike eval/spike-dev-completions.jsonl --vectors data/cache/probe/spike-dev.npz \
+    --control eval/control-dev-completions.jsonl --dev-npz data/cache/probe/dev.npz \
+    --probe data/cache/probe/probe.npz --out eval/spike.json
+```
+
 ## Still to build
 
 - A classifier on the message text alone (no model), and a hand check of a sample of the wrong cases.
