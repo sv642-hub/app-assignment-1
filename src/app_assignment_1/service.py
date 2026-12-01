@@ -71,6 +71,8 @@ UNCARDED_REPLY = (
     "I recognized your banking question, but this demo does not cover that "
     "topic yet, so I can't give policy details. This is a fictional bank demo."
 )
+# What a customer gets when a generated reply fails the format checks.
+FALLBACK_REPLY = "Sorry, the demo could not produce a valid reply. Please try again."
 
 
 def check_reply(reply: str) -> list[str]:
@@ -1323,7 +1325,7 @@ class Gateway:
         if format_errors:
             # Keep malformed generated content out of the UI and stored response.
             intent = "unknown"
-            reply = "Sorry, the demo could not produce a valid reply. Please try again."
+            reply = FALLBACK_REPLY
             facts = []
         return _Shaped(intent, reply, facts, format_errors, uncarded)
 
