@@ -225,6 +225,15 @@ class VLLMBackend:
         self.system_prompt = system_prompt
         self.reply_schema = build_reply_schema(labels, cards)
 
+    async def ping(self) -> bool:
+        """True if the vLLM server lists its models. No tokens are generated,
+        so the readiness check can call it often."""
+        try:
+            response = await self.client.get("/v1/models", timeout=2)
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
+
     def _log_retry(self, attempt: int, exc: Exception, delay: float) -> None:
         """Say that a failed call will be repeated. Codes only, no text."""
         logger.warning(

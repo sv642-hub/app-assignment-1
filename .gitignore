@@ -17,6 +17,7 @@ wheels/
 !.env.production.example
 env/postgres.env
 env/grafana.env
+env/deploy.env
 env/gpu.env
 
 # Test / coverage / type-check artifacts
@@ -55,5 +56,7 @@ data/cache/
 # Analysis exports (scripts/export_analysis.py)
 exports/
 
-# Jev route-order experiment call logs (scripts/evaluate_jev_order.py)
-results/
+# results/ is tracked (see results/README.md), except files that hold reply
+# text: the reply check's replies file (scripts/evaluate_jev_order.py
+# generate-replies) must never be committed.
+results/replies*.jsonl

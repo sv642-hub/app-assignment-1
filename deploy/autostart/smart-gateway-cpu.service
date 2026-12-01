@@ -1,10 +1,13 @@
 # Starts the gateway stack (compose.yml) when the CPU instance boots,
 # including after an unshelve. Install it with the steps in the README,
-# "Start at boot"; they replace CHECKOUT_DIR with the checkout's path and
+# "Start at boot"; they replace CHECKOUT_DIR with the checkout's path,
 # PROJECT_NAME with the Compose project the stack already runs as (the NAME
-# column of `docker compose ls`), so `down` acts on that stack.
+# column of `docker compose ls`) and USER_NAME with the account that runs
+# deploy/deploy.sh (it owns env/deploy.env and the deploy state).
 #
-# Starting through Compose keeps depends_on (Postgres healthy before the
+# deploy/start.sh starts the stack with the same Compose files deploy.sh uses
+# (HTTPS, the deployed release images, compose.real.yml), so a reboot never
+# undoes a deploy. Compose keeps depends_on (Postgres healthy before the
 # gateway) and --wait reports a stack that never gets healthy as a failure.
 # It never builds or pulls: it starts the images from the last deploy, and
 # fails if one is missing.
@@ -22,10 +25,12 @@ StartLimitBurst=3
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+User=USER_NAME
 WorkingDirectory=CHECKOUT_DIR
-ExecStartPre=/usr/bin/docker compose -p PROJECT_NAME down
-ExecStart=/usr/bin/docker compose -p PROJECT_NAME up -d --wait --wait-timeout 300 --no-build --pull never
-ExecStop=/usr/bin/docker compose -p PROJECT_NAME down
+Environment=COMPOSE_PROJECT_NAME=PROJECT_NAME
+ExecStartPre=CHECKOUT_DIR/deploy/start.sh stop
+ExecStart=CHECKOUT_DIR/deploy/start.sh start
+ExecStop=CHECKOUT_DIR/deploy/start.sh stop
 TimeoutStartSec=10min
 Restart=on-failure
 RestartSec=30s
