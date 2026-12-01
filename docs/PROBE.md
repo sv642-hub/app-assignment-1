@@ -131,18 +131,33 @@ Run on 2026-11-30: Qwen3-1.7B at the revision vLLM serves, activations at the in
 - **Data:** the small model was right on 4,040 of the 7,958 train replies and 1,045 of the 1,986 dev replies. No reply lacked an intent value, and no prompt was repeated or shared between the sets.
 - **Tokens:** 130 train and 42 dev replies re-encode to different tokens than vLLM generated, and in every one the difference starts after the intent label. The model is causal, so the label-position activations come from exactly the tokens vLLM generated.
 
-Two controls from "Proposed decisions", computed by hand on the same dev replies after the run (not in the JSON):
+### Controls (2026-12-01)
 
-- **Per-intent accuracy prior:** scoring each reply by its predicted intent's accuracy on train gives AUROC 0.834. Knowing the predicted intent explains part of the probe's lead over token confidence, but not most of it.
-- **Within each predicted intent** (weighted by size, over the 1,533 dev replies whose predicted intent has both right and wrong replies): probe 0.955, token confidence 0.776. The probe still separates right from wrong among replies with the same predicted intent.
+A second GPU pass saved two more things: the activation at the last token before the reply, and four token confidence candidates computed from the model's own logits. Its primary gate is identical to the first run's. The full output is `docs/probe_gate_2026-12-01.json`. None of these controls changes the pass rule.
 
-What this does not show: the text-only classifier control is not run, so it is not known how much of the signal a classifier on the message alone would match. The labels are Banking77's, which may be wrong on up to 14% of messages (see "Proposed decisions"); no wrong cases were checked by hand. It is one model, one split and one run. Using the probe live would need the activations from the serving path, which vLLM does not return; that is not built.
+- **What the model knew before it answered** (the `prompt` position, the text-only control): a probe on the last token before the reply, with its layer chosen the same way (layer 24), scores **0.868** (0.852 to 0.883) on dev. So much of the signal is already in how the model reads the message, before it writes a label. Reading at the label adds a lot: 0.868 becomes 0.981. A classifier on the message text alone (no model) is still not run.
+- **Per-intent accuracy prior:** scoring each reply by its predicted intent's accuracy on train gives AUROC 0.834.
+- **Within each predicted intent** (weighted by size, over the 1,533 dev replies whose predicted intent has both right and wrong replies): probe 0.955, token confidence 0.776. So the probe's lead is not just knowing which intents are usually right.
+- **Token confidence candidates**, AUROC on train: the gateway's joint label probability from vLLM 0.686, the mean over the label's tokens 0.686, the joint and the lowest from the model's logits 0.670 each, and the mean over every reply token 0.533. The gateway's score ties for the strongest, so the primary gate already compares with it, and no second gate was run.
+- **The two engines' label probabilities:** over the 1,986 dev replies, the median gap between the joint label probability from transformers and from vLLM is 0.00002, but 11% differ by more than 0.05 (95th percentile 0.15). Same weights and tokens; different numerics in bf16.
+- **Escalation curve** (dev): escalating the lowest-scored replies, the probe sends 10.5%, 21.1%, 42.1%, 62.6% and 94.7% of the wrong replies to the large model at escalation rates of 5%, 10%, 20%, 30% and 50%; token confidence sends 8.6%, 15.8%, 30.2%, 43.5% and 64.7%. About 47% of the small model's dev replies are wrong, so up to 20% the probe is at the most possible: every reply it escalates is a wrong one.
+- **Routing with Qwen3-4B** (the dev run of 2026-12-01, accuracy 0.643): on the 1,986 replies, the small model alone is right on 0.526 and the large model alone on 0.642; the best any router could do is 0.695. Escalating would fix 336 replies and break 105. Accuracy when escalating the lowest-scored replies:
+
+| Escalated | 5% | 10% | 20% | 30% | 50% |
+|---|---|---|---|---|---|
+| By the probe | 0.542 | 0.562 | 0.607 | 0.644 | 0.674 |
+| By token confidence | 0.537 | 0.550 | 0.567 | 0.581 | 0.607 |
+
+  Escalating 30% of replies by the probe matches the large model answering everything (0.644 against 0.642), and 50% beats it. This replays saved answers; it is not a live measurement, and latency and cost are not counted.
+
+The trained probe (layer 16 `label` weights and bias) is saved on the GPU host at `/media/volume/gpu-models/probe-run/data/cache/probe/probe.npz`.
+
+What this does not show: a classifier on the message text alone is not run. The labels are Banking77's, which may be wrong on up to 14% of messages (see "Proposed decisions"); no wrong cases were checked by hand. It is one model and one split. Using the probe live would need the activations from the serving path, which vLLM does not return; that is not built.
 
 ## Still to build
 
-- The text-only classifier control, and a hand check of a sample of the wrong cases.
-- The other token confidence candidates below. Only the joint label probability is saved today.
-- The controls, routing analysis and escalation curve below. The gate script reports AUROC only.
+- A classifier on the message text alone (no model), and a hand check of a sample of the wrong cases.
+- The probe in the live path: activations from the serving path, which vLLM does not return.
 
 ## Proposed decisions
 

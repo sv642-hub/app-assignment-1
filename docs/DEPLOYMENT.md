@@ -46,6 +46,12 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 
 Newest first. Times are UTC.
 
+### 2026-12-01
+
+- **Both: shelved overnight, unshelved at about 14:00.** The GPU host's private IP did not change. A large-model run started before the unshelve finished failed its first 152 calls; it was stopped and run again.
+- **GPU: `vllm-large` stopped from 14:08 to 14:23** for the probe's second pass, as on 2026-11-30, then healthy within a minute. The probe checkout on the volume is on `feat/probe-controls`; the first pass's files moved to `data/cache/probe/v1/`.
+- **CPU: a Qwen3-4B dev run** (`run_eval.py --target large`) in `~/eval-runner/eval/dev-large.jsonl`, for the probe's routing analysis.
+
 ### 2026-11-30
 
 - **GPU: `vllm-large` stopped from 20:38 to 20:54** for the linear probe, which needs about 3.5 GiB of GPU memory for Qwen3-1.7B outside vLLM. Stopped and started with `docker stop` and `docker start` on the same container, and healthy again within a minute. `vllm-small` stayed up. The CPU stack serves mock Qwen, so testers saw no change.
