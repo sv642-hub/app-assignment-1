@@ -55,7 +55,7 @@ from app_assignment_1.schemas import (
     Trace,
 )
 from app_assignment_1.semantic import SemanticMonitor, score
-from app_assignment_1.store import MemoryStore, RevisionTaken, Store
+from app_assignment_1.store import MemoryStore, RevisionTaken, Store, same_change
 from app_assignment_1.vllm import BackendCallError, BackendOutputError, VLLMBackend
 
 # Called as a request moves on: (stage, details). See Gateway.chat.
@@ -331,6 +331,11 @@ class Gateway:
         the old one, so both start again. A deploy starts the watch."""
         if event.action == "confirmed":
             return
+        # Samples from here on carry this change's revision. A restart keeps
+        # only the samples of the epoch the store ends on, so replies to the
+        # replaced version never come back, however the process stopped.
+        self.controller.epochs[event.backend] = event.revision
+        self.semantic.epochs[event.backend] = event.revision
         if event.action == "deployed":
             self.controller.watch(event.backend)
         else:
@@ -528,9 +533,12 @@ class Gateway:
         for _ in range(MAX_RELEASE_REPLANS):
             event = plan()
             before = self.releases.state[name]
-            await self._save_release_change(event)
+            saved = await self._save_release_change(event)
             if self.releases.state[name] is before:
-                self.releases.apply(event)
+                self.releases.apply(saved)
+                # Replies that came back while the change was saved were to
+                # the old version. `apply` cleared them from the windows; they
+                # are saved with the old epoch, which a restart drops.
                 logger.info(
                     "Operator {} {}: now {}",
                     event.action.replace("_", " "),
@@ -541,7 +549,7 @@ class Gateway:
         logger.warning("Release change for {} kept racing the controller", name)
         raise ReleaseNotSaved
 
-    async def _save_release_change(self, event: ReleaseEvent) -> None:
+    async def _save_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
         """Save one operator change. It does not take save_lock, so chats and
         their saves never wait for it; revisions, not write order, decide what
         a restart loads.
@@ -554,12 +562,14 @@ class Gateway:
 
         A different change already saved under the same revision, such as one
         from another gateway on the same store, is a conflict: the change is
-        not made, and the counter moves past the saved revisions."""
+        not made, and the counter moves past the saved revisions.
+
+        Returns the change as saved: the store sets its time when it commits,
+        so a restart cuts the windows at the end of the write, as `apply` does."""
         try:
-            await asyncio.wait_for(
-                self.store.save_release_events([event]), self.store_timeout
+            return await asyncio.wait_for(
+                self.store.commit_release_change(event), self.store_timeout
             )
-            return
         except RevisionTaken:
             logger.warning(
                 "Release revision {} of {} is already taken",
@@ -580,9 +590,10 @@ class Gateway:
             )
             self._keep_release(event)
             raise ReleaseSaveUnknown from None
-        if event in latest:
-            logger.info("Release change was saved despite the error")
-            return
+        for saved in latest:
+            if same_change(event, saved):
+                logger.info("Release change was saved despite the error")
+                return saved
         self._keep_release(event)
         raise ReleaseNotSaved
 
@@ -682,9 +693,9 @@ class Gateway:
             return
         async with self.sample_lock:
             samples = self.controller.unsaved_samples + self.semantic.unsaved
+            self.controller.unsaved_samples, self.semantic.unsaved = [], []
             if not samples:
                 return
-            self.controller.unsaved_samples, self.semantic.unsaved = [], []
             samples.sort(key=lambda s: s.at)
             try:
                 await asyncio.wait_for(
@@ -717,10 +728,23 @@ class Gateway:
             samples = await asyncio.wait_for(
                 self.store.recent_monitor_samples(per_window), self.store_timeout
             )
-            resets = await self._release_resets()
+            changes = await self._release_changes()
         except Exception as exc:
             logger.warning("Could not restore monitor state ({})", type(exc).__name__)
             return
+        resets = {event.backend: event.at for event in changes}
+        # A sample from before the model's last saved deploy or rollback was
+        # taken on another version, whether it came back before or after the
+        # change was saved. Rerouted semantic samples are kept, as live.
+        epochs: dict[BackendName, int | None] = dict.fromkeys(self.controller.windows)
+        epochs.update({event.backend: event.revision for event in changes})
+        self.controller.epochs.update(epochs)
+        self.semantic.epochs.update(epochs)
+        samples = [
+            s
+            for s in samples
+            if s.traffic == "rerouted" or s.epoch == epochs.get(s.model)
+        ]
         cutoffs = self.controller.restore(
             interventions, samples, datetime.now(UTC), resets
         )
@@ -737,16 +761,14 @@ class Gateway:
                 len(self.controller.held),
             )
 
-    async def _release_resets(self) -> dict[BackendName, datetime]:
-        """When each model's windows were last cleared by a release change: a
-        deploy or a rollback, not a confirmation. Samples from before it
-        describe the version the model served then."""
+    async def _release_changes(self) -> list[ReleaseEvent]:
+        """Each model's last deploy or rollback, not a confirmation. Samples
+        from before it describe the version the model served then."""
         if not self.releases_loaded:
-            return {}
-        events = await asyncio.wait_for(
+            return []
+        return await asyncio.wait_for(
             self.store.latest_release_changes(), self.store_timeout
         )
-        return {event.backend: event.at for event in events}
 
     async def _save_interventions(self) -> None:
         """Save interventions not yet in the store, keeping any that fail."""
