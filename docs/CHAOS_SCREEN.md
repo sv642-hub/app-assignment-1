@@ -34,17 +34,26 @@ The fault routes above stay as they are. A run wraps them with a timer and a rec
 | `POST /v1/faults/runs` | Start a scenario for `duration_seconds` (with a maximum). Token. 409 if a run is active. |
 | `DELETE /v1/faults/runs/active` | Stop the active run now and clear its faults. Token. |
 
-One run at a time, kept in gateway memory, and every run ends on its own so a forgotten fault cannot stay on. The gateway would compute the times from data it already has: the intervention log and each request's completion time, model and format check.
+One run at a time, kept in gateway memory, and every run ends on its own so a forgotten fault cannot stay on. The saved request records and the intervention log are not enough to compute the times (see How each run captures the data), so a run would also keep its own timeline of events, kept in the run record.
 
 ## Measurements
 
 Agree these before any number is reported:
 
-- **Detection:** the first moment the monitor marks the affected model unhealthy. For `label_swap`, the first semantic status change.
+- **Detection:** the first moment the monitor marks the affected model unhealthy, whether or not the controller then acts. For `label_swap`, the first entry of that model into `above_baseline`. A change to `normal` during warm-up is not detection.
 - **Intervention:** the first controller action on that model. This measures the controller's reaction, not detection, so record both (Sebastian's answer on #85).
-- **Recovery:** fault start to the first passing reply from a model that is not faulted.
-- **Failed replies:** requests during the run that failed the format check or got a 503.
+- **Recovery:** fault start to the first passing reply from a model that is not faulted, counting only replies that finish after detection. A pass before detection does not count: in the small-model outage, the first failed small-model call can fall back to a passing large-model reply several calls before the monitor trips. If there is no qualifying reply after detection, or no detection, recovery is blank (a dash), not zero and not an earlier time.
+- **Failed replies:** requests during the run that failed the format check or got a 503. Terminal 503s are counted as described below.
 - **False interventions:** interventions with no fault active. A no-fault run of the same length is the baseline.
+
+## How each run captures the data
+
+The existing `on_detect` hook runs only after a disable, so it misses a threshold crossing when the controller keeps the last backend (`kept_last_backend`). Terminal 503s (every route failed) create no saved request record. A run therefore records its own events, with a timestamp from one clock, instead of reading them back from history:
+
+- **Unhealthy transition.** The monitor reports when a model's failure window first crosses the threshold, before and independently of any controller action. The run stores the first such moment as detection, even when the controller then logs `kept_last_backend` and does not disable anything. This needs a small new hook in `monitor.py`; today's `on_detect` is not enough.
+- **`label_swap`.** The run records each semantic status change for the model and takes detection as the first change to `above_baseline`. Changes to `collecting`, `no_baseline` or `normal` are recorded but never count.
+- **Terminal 503s.** The run counts them at the point the gateway returns the 503 (a counter in the run, or a request record written for them), not from saved requests. Open question 5 asks which.
+- **Replies for recovery.** Each reply that finishes during the run is recorded with its time, the model that served it and whether it passed the format check. Recovery is computed from these, after detection only.
 
 All of these depend on the controller settings (window, minimum samples, threshold, cooldown) and on how fast test traffic arrives, so each run should save the settings it ran with, and the screen should show them next to the times.
 
@@ -67,3 +76,4 @@ All of these depend on the controller settings (window, minimum samples, thresho
 2. **Pavlos:** should a run record live in memory only or in Postgres, so results survive a restart?
 3. **Verness:** should test traffic be marked (for example a header the gateway records in the trace) so it can be filtered out of history and metrics?
 4. **Everyone:** who runs the demo?
+5. **Pavlos:** should terminal 503s get a saved request record (useful to history and the Health screen too) or only a counter inside the run?
