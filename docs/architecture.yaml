@@ -206,10 +206,11 @@ components:
     owner: Jackson
     style: stretch
     items:
-      - built: Skeleton and gate check
+      - built: Offline gate CLI
       - built: "Escalation to 4B on token confidence, off by default"
-      - built: ModelLens extractor, not yet run
-      - todo: Load Qwen3-1.7B outside vLLM; real activations
+      - built: Intent-token ModelLens extractor
+      - built: Real Qwen layer-0 smoke
+      - todo: Layer-14 dev activations
       - todo: Gate run a week after the GPU host and dev split
 
   ci:
@@ -223,7 +224,7 @@ components:
       - built: Prometheus reports the gateway target up
       - built: Gitleaks history scan on every push
       - built: Gateway and proxy images published to ghcr.io, then smoke-tested
-      - todo: Probe smoke test (stretch)
+      - built: Mocked probe smoke test
 
   chaos:
     title: Chaos scenarios (about 20)
@@ -285,7 +286,7 @@ layout:
     vllm_large: [1420, 385, 370, 145]
     model_volume: [1420, 545, 370, 105]
     jev_api: [1420, 840, 370, 230]
-    probe: [1420, 1080, 370, 222]
+    probe: [1420, 1080, 370, 230]
     ci: [45, 1395, 465, 292]
     chaos: [530, 1395, 465, 200]
     evaluation: [1015, 1395, 460, 210]

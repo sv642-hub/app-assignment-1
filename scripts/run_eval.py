@@ -460,6 +460,8 @@ async def run(args: argparse.Namespace) -> int:
             else backend_call(backend, labels, cards)
         )
         header |= {"model": config.name, "mocked": args.mock}
+        if args.save_completion and isinstance(backend, VLLMBackend):
+            header["system_prompt_sha256"] = sha256(backend.system_prompt.encode())
 
     out: Path = args.out
     done_rows: set[int] = set()
@@ -475,10 +477,11 @@ async def run(args: argparse.Namespace) -> int:
             "option_set_version",
             "sample",
             "completions",
+            "system_prompt_sha256",
         )
         # Files from before --save-completion have no `completions` key.
         if any(
-            old.get(key, False if key == "completions" else None) != header[key]
+            old.get(key, False if key == "completions" else None) != header.get(key)
             for key in keys
         ):
             raise SystemExit(
