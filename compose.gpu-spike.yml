@@ -1,0 +1,63 @@
+# GPU host only, for the #185 spike: a second Qwen3-1.7B with vLLM's
+# hidden-state extraction on. Its own Compose project, next to (not instead
+# of) compose.gpu.yml; the served vllm-small is not touched.
+#
+#   mkdir -p /dev/shm/probe-spike
+#   docker compose -f compose.gpu.yml --env-file env/gpu.env -p smart-gateway-gpu stop vllm-large
+#   docker compose -f compose.gpu-spike.yml --env-file env/gpu.env -p probe-spike up -d --wait
+#   ... scripts/spike_hidden_states.py run, then compare (docs/PROBE.md, "Live spike")
+#   docker compose -f compose.gpu-spike.yml --env-file env/gpu.env -p probe-spike down
+#   docker compose -f compose.gpu.yml --env-file env/gpu.env -p smart-gateway-gpu start vllm-large
+#
+# Memory: vllm-large must be stopped first. Its 0.54 share is what this copy
+# uses (0.33, like vllm-small, plus the extraction's own small cache).
+#
+# Port: bound to the GPU host's loopback only, so not even the CPU instance can
+# reach it; the spike script runs on the GPU host. It still needs the key.
+#
+# Hidden states: one safetensors file per request, written to
+# /dev/shm/probe-spike on the host (RAM, never disk). The spike script reads
+# each file and deletes it at once. The files are derived from the customer's
+# message, so they are never kept, copied or logged. Create the directory as
+# exouser before starting, so that user can delete the root-written files.
+#
+# Layer IDs 15, 16 and 17: the docs do not say whether they count from 0, so
+# the spike saves all three and compare matches them with transformers'
+# model.layers.16 (the probe's layer).
+
+services:
+  vllm-small-spike:
+    image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+    environment:
+      VLLM_API_KEY: "${VLLM_API_KEY:?set VLLM_API_KEY in env/gpu.env}"
+      HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
+    volumes:
+      - "${MODEL_CACHE_DIR:?set MODEL_CACHE_DIR in env/gpu.env to the model directory}:/root/.cache/huggingface"
+      - "/dev/shm/probe-spike:/dev/shm/hidden_states"
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 900s
+    # A spike: never restart on its own or at boot.
+    restart: "no"
+    command:
+      - --model=Qwen/Qwen3-1.7B
+      - --revision=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+      - --served-model-name=qwen3-1.7b
+      - --max-model-len=4096
+      - --max-num-seqs=8
+      - --gpu-memory-utilization=0.33
+      - '--speculative-config={"method": "extract_hidden_states", "num_speculative_tokens": 1, "draft_model_config": {"hf_config": {"eagle_aux_hidden_state_layer_ids": [15, 16, 17]}}}'
+      - '--kv-transfer-config={"kv_connector": "ExampleHiddenStatesConnector", "kv_role": "kv_producer", "kv_connector_extra_config": {"shared_storage_path": "/dev/shm/hidden_states"}}'
+    ports:
+      - "127.0.0.1:8003:8000"
