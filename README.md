@@ -579,6 +579,8 @@ git pull --ff-only
 docker compose -p app-assignment-1 up -d --build --wait
 ```
 
+If the host has been deployed with `deploy/deploy.sh`, or `env/deploy.env` sets `SITE_ADDRESS` or `COMPOSE_EXTRA_FILES`, update with `docker compose -p app-assignment-1 build && deploy/start.sh start` instead: the plain `up` leaves out `compose.https.yml`, `compose.real.yml` and the release images, so it would bring back the mocks and port 8080 until the next boot.
+
 Allow inbound TCP **8080** in the instance's security group and host firewall. Keep the existing SSH access rule. Do not publish the gateway or database ports. If 8080 is already occupied, identify that service before stopping anything.
 
 To have the stack come back by itself after the instance is shelved and unshelved, install the [start-at-boot unit](#start-at-boot).
@@ -662,7 +664,7 @@ APP_VLLM_API_KEY="$(cat ~/.vllm_api_key)" \
   docker compose -p PROJECT -f compose.yml -f compose.real.yml up -d --wait
 ```
 
-Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends.
+Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends. That one-off command lasts only until the next boot or deploy. To keep real Qwen, put `COMPOSE_EXTRA_FILES=compose.real.yml` in `env/deploy.env` and run `deploy/start.sh start`; the boot unit, `deploy/deploy.sh` and a rollback then all keep it. The key is read from `~/.vllm_api_key` (`VLLM_KEY_FILE`) unless `APP_VLLM_API_KEY` is set.
 
 **Check that the servers are not public**, from your laptop. This must fail:
 
@@ -684,10 +686,10 @@ Both instances get shelved to save allocation. A systemd unit on each starts its
 
 | Instance | Unit | What it starts |
 | --- | --- | --- |
-| CPU | `smart-gateway-cpu.service` | `compose.yml` under the project name it already runs as, from the images of the last deploy (no build) |
+| CPU | `smart-gateway-cpu.service` | `deploy/start.sh start`: the same Compose files `deploy/deploy.sh` uses (HTTPS, the release images of the last deploy, `COMPOSE_EXTRA_FILES`), no build, no pull |
 | GPU | `smart-gateway-gpu.service` | `compose.gpu.yml` as project `smart-gateway-gpu`, `vllm-small` first, then `vllm-large` |
 
-Each unit runs `down` and then `up -d --wait`, so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
+Each unit runs `down` and then `up -d --wait` (the CPU unit through `deploy/start.sh`), so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
 - `VLLM_BIND_IP` is still this host's address
 - `MODEL_CACHE_DIR` is mounted and holds both pinned models in full: every file of the revisions in `compose.gpu.yml`, with no unfinished download
 - `nvidia-smi` sees the GPU
@@ -696,12 +698,12 @@ It gives the IP, the volume and the GPU up to 5 minutes to appear after boot. If
 
 **Install**, once per instance, from its checkout. Starting the unit restarts that stack once: a few seconds on the CPU instance, a few minutes on the GPU host while the models load.
 
-On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and the folder in CONFIG FILES. The unit must use both, or its `down` misses the running stack and its `up` fails on port 8080.
+On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and the folder in CONFIG FILES. The unit must use both, or its `down` misses the running stack and its `up` fails on its port. It runs as the account that runs `deploy/deploy.sh`, because the deploy state (`~/.smart-gateway`) and `env/deploy.env` belong to that account.
 
 ```bash
 # CPU instance, in the folder that `docker compose ls` shows; PROJECT is its NAME
 PROJECT=app-assignment-1
-sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" \
+sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" -e "s|USER_NAME|$(id -un)|g" \
   deploy/autostart/smart-gateway-cpu.service \
   | sudo tee /etc/systemd/system/smart-gateway-cpu.service >/dev/null
 sudo systemctl daemon-reload
@@ -730,7 +732,7 @@ sudo systemctl restart smart-gateway-gpu
 
 To run the GPU checks by hand, from the checkout: `deploy/autostart/gpu-preflight.sh && echo ready`.
 
-Deploying an update does not change: `git pull` and `docker compose -p app-assignment-1 up -d --build --wait` as above. The next boot starts the newly built images. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
+To deploy an update by hand: `git pull --ff-only && docker compose -p app-assignment-1 build && deploy/start.sh start`, which starts the new images with the same files as the boot unit. The next boot starts them too. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
 
 ## Offline evaluation
 

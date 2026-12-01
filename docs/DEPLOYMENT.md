@@ -45,6 +45,11 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 
 Newest first. Times are UTC.
 
+### 2026-11-30
+
+- **CPU: deploy rehearsal on a separate mock stack** (#154; results in `docs/RUNBOOK_DEPLOY.md`, Rehearsal results). The images came from a loopback registry, since GHCR images do not exist until #155. The reboot in the test took the testers' stack down for about 46 s; all 326 requests were still there afterwards.
+- **CPU: two new backups in `~/backups/`** from the rehearsal (a manual one and the pre-restore safety backup). The testers' stack still serves on port 8080; `SITE_ADDRESS` is not set there.
+
 ### 2026-11-29
 
 - **Both: shelved for part of the day, unshelved shortly before 22:50.** On 2026-11-28 Jetstream2 had no GPU capacity. The CPU instance kept its public IP, so `USER_BRIEF.md` is still right. The GPU host's public IP is no longer the one it had when it was created; that only matters for SSH from a laptop. The GPU host's private IP did not change: from the CPU instance, both vLLM servers answered `/v1/models` with the key in `~/.vllm_api_key`.

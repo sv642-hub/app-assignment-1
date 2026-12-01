@@ -482,6 +482,16 @@ class SemanticRules(StrictModel):
     actions_enabled: bool
 
 
+class ReadyResponse(StrictModel):
+    """The readiness check: can this gateway serve a customer right now?"""
+
+    status: Literal["ready", "not_ready"]
+    # "ok" or "failed" for the database; "ok", "unreachable" or "disabled" for
+    # each model. A disabled model was taken out by the controller or config.
+    database: Literal["ok", "failed"]
+    models: dict[str, Literal["ok", "unreachable", "disabled"]]
+
+
 class HealthResponse(StrictModel):
     """The body of `GET /v1/health`."""
 
