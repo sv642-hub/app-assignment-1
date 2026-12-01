@@ -39,6 +39,7 @@ the `.npz` and the comparison hold numbers only.
 
 import argparse
 import asyncio
+import fcntl
 import importlib
 import importlib.util
 import json
@@ -174,6 +175,28 @@ def read_states(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return states, ids
 
 
+async def wait_for_write(lock: Path) -> bool:
+    """True once vLLM's writer has released its exclusive lock on `lock`
+    (or there is no lock file, when the connector runs without locks); False
+    after `WRITE_TIMEOUT_SECONDS`."""
+    deadline = time.monotonic() + WRITE_TIMEOUT_SECONDS
+    try:
+        handle = lock.open()
+    except FileNotFoundError:
+        return True
+    with handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    return False
+                await asyncio.sleep(0.005)
+                continue
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            return True
+
+
 def git_commit() -> str | None:
     """The checkout's commit, recorded in the header like run_eval does."""
     try:
@@ -185,6 +208,9 @@ def git_commit() -> str | None:
     return out.stdout.strip() or None
 
 
+# How long to wait for vLLM to finish writing a file before giving up on it.
+WRITE_TIMEOUT_SECONDS = 30.0
+
 STATS = (
     "file_tokens",
     "prompt_tokens",
@@ -193,6 +219,7 @@ STATS = (
     "ids_match",
     "file_bytes",
     "read_ms",
+    "write_wait_ms",
 )
 
 
@@ -223,8 +250,15 @@ class Recorder:
         """Count one reply whose vector could not be taken."""
         self.problems[name] = self.problems.get(name, 0) + 1
 
-    def take(self, row: int, response: dict[str, Any] | None) -> None:
-        """Read and delete the file for one reply, keeping its label vector."""
+    async def take(self, row: int, response: dict[str, Any] | None) -> None:
+        """Wait for vLLM to finish writing the file for one reply, read it,
+        delete it and its lock file, and keep the label vector.
+
+        vLLM answers before the file is written. Its connector holds an
+        exclusive flock on `<file>.lock` until the write is done (it creates
+        the lock before answering), so this takes a shared lock first, as
+        vLLM's own `load_hidden_states` does, but without blocking the loop.
+        """
         response = response or {}
         params = response.get("kv_transfer_params") or {}
         container_path = params.get("hidden_states_path")
@@ -232,8 +266,13 @@ class Recorder:
             self.problem("no_hidden_states_path")
             return
         path = self.shm_dir / Path(str(container_path)).name
+        lock = path.with_name(path.name + ".lock")
         start = time.perf_counter()
         try:
+            if not await wait_for_write(lock):
+                self.problem("write_timeout")
+                return
+            waited = time.perf_counter()
             size = path.stat().st_size
             states, ids = self.read(path)
         except (OSError, KeyError) as error:
@@ -241,7 +280,9 @@ class Recorder:
             return
         finally:
             path.unlink(missing_ok=True)
-        read_ms = (time.perf_counter() - start) * 1000
+            lock.unlink(missing_ok=True)
+        write_wait_ms = (waited - start) * 1000
+        read_ms = (time.perf_counter() - waited) * 1000
         usage = response.get("usage") or {}
         prompt = int(usage.get("prompt_tokens", -1))
         completion = int(usage.get("completion_tokens", -1))
@@ -259,7 +300,16 @@ class Recorder:
             match = float(generated == tokens[: len(generated)])
         self.rows.append(row)
         self.vectors.append(states[prompt + label])
-        values = (states.shape[0], prompt, completion, label, match, size, read_ms)
+        values = (
+            states.shape[0],
+            prompt,
+            completion,
+            label,
+            match,
+            size,
+            read_ms,
+            write_wait_ms,
+        )
         for key, value in zip(STATS, values, strict=True):
             self.stats[key].append(float(value))
 
@@ -362,7 +412,7 @@ async def run_async(
                 result = {"error": type(error).__name__}
         response = capture.responses.pop(text, None)
         if args.extract:
-            recorder.take(item["row"], response)
+            await recorder.take(item["row"], response)
         lines.append(
             json.dumps(
                 {"type": "item", "row": item["row"], "gold": message.gold} | result
@@ -383,6 +433,8 @@ async def run_async(
             for leftover in args.shm_dir.glob("*.safetensors"):
                 leftover.unlink(missing_ok=True)
                 recorder.problem("leftover_deleted")
+            for lock in args.shm_dir.glob("*.safetensors.lock"):
+                lock.unlink(missing_ok=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.chmod(args.out, 0o600)
@@ -477,6 +529,7 @@ def file_summary(data: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
         else "not checked",
         "bytes": quantiles(list(data["file_bytes"])),
         "read_and_delete_ms": quantiles(list(data["read_ms"])),
+        "wait_for_write_ms": quantiles(list(data["write_wait_ms"])),
     }
 
 

@@ -80,6 +80,7 @@ class FakeServer:
                 dtype=np.float32,
             )
             (self.shm / name).write_bytes(b"placeholder")
+            (self.shm / f"{name}.lock").write_bytes(b"")
             response["kv_transfer_params"] = {
                 "hidden_states_path": f"/dev/shm/hidden_states/{name}"
             }
@@ -171,10 +172,10 @@ def test_recorder_counts_a_missing_path_and_deletes_an_unreadable_file(tmp_path)
         raise KeyError("hidden_states")
 
     recorder = spike.Recorder(LAYERS, tmp_path, tokenizer=None, read=broken)
-    recorder.take(1, {"choices": []})
+    asyncio.run(recorder.take(1, {"choices": []}))
     (tmp_path / "bad.safetensors").write_bytes(b"x")
     params = {"hidden_states_path": "/dev/shm/hidden_states/bad.safetensors"}
-    recorder.take(2, {"kv_transfer_params": params})
+    asyncio.run(recorder.take(2, {"kv_transfer_params": params}))
     assert recorder.problems == {"no_hidden_states_path": 1, "unreadable: KeyError": 1}
     assert list(tmp_path.iterdir()) == []
 
@@ -260,3 +261,16 @@ def test_spike_compose_binds_only_to_loopback_and_needs_the_key():
     config = json.loads(speculative.split("=", 1)[1])
     ids = config["draft_model_config"]["hf_config"]["eagle_aux_hidden_state_layer_ids"]
     assert ids == list(spike.DEFAULT_LAYER_IDS)
+
+
+def test_take_waits_for_vllms_write_lock(tmp_path, monkeypatch):
+    import fcntl
+
+    monkeypatch.setattr(spike, "WRITE_TIMEOUT_SECONDS", 0.05)
+    lock = tmp_path / "a.safetensors.lock"
+    lock.write_bytes(b"")
+    with lock.open() as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX)
+        assert asyncio.run(spike.wait_for_write(lock)) is False
+    assert asyncio.run(spike.wait_for_write(lock)) is True
+    assert asyncio.run(spike.wait_for_write(tmp_path / "none.lock")) is True
