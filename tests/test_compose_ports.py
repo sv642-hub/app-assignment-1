@@ -8,8 +8,23 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class _ComposeLoader(yaml.SafeLoader):
+    """Reads Compose's `!override` and `!reset` tags as the plain value."""
+
+
+def _plain(loader, tag_suffix, node):
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)
+
+
+_ComposeLoader.add_multi_constructor("!", _plain)
+
+
 def _services(name: str) -> dict:
-    return yaml.safe_load((ROOT / name).read_text())["services"]
+    return yaml.load((ROOT / name).read_text(), Loader=_ComposeLoader)["services"]
 
 
 def test_only_proxy_publishes_a_port():
@@ -17,6 +32,21 @@ def test_only_proxy_publishes_a_port():
         name for name, svc in _services("compose.yml").items() if svc.get("ports")
     }
     assert published == {"proxy"}
+
+
+def test_https_override_publishes_only_80_and_443_and_only_on_the_proxy():
+    services = _services("compose.https.yml")
+    published = {
+        name: svc["ports"] for name, svc in services.items() if svc.get("ports")
+    }
+    assert set(published) == {"proxy"}
+    ports = {str(p).split(":")[-1].split("/")[0] for p in published["proxy"]}
+    assert ports == {"80", "443"}
+
+
+def test_release_override_publishes_nothing():
+    for name, svc in _services("compose.release.yml").items():
+        assert not svc.get("ports"), name
 
 
 def test_vllm_ports_bind_only_to_the_private_ip():

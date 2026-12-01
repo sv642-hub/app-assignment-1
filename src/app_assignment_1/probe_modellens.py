@@ -27,12 +27,13 @@ from typing import Any, Literal, get_args
 
 from pydantic import TypeAdapter
 
+from app_assignment_1.confidence import intent_value_span
 from app_assignment_1.config import get_settings
 from app_assignment_1.labels import load_labels
 from app_assignment_1.schemas import PolicyCard
 from app_assignment_1.vllm import build_system_prompt
 
-Pooling = Literal["last", "mean"]
+Pooling = Literal["last", "mean", "intent_last"]
 POOLINGS: tuple[str, ...] = get_args(Pooling)
 
 DEFAULT_MODEL = "Qwen/Qwen3-1.7B"
@@ -87,9 +88,12 @@ class ModelLensExtractor:
     `tokenizer` its HuggingFace tokenizer. Use `from_pretrained` to build both.
 
     Pooling is done by ModelLens: `last` keeps the final token of the
-    formatted prompt and reply, and `mean` averages over all tokens. `read`
-    also takes the intent label's last token (the primary position in
-    docs/PROBE.md) and the last token before the reply.
+    formatted prompt and reply, and `mean` averages over all tokens.
+    `intent_last` stops the causal forward pass at the last token that
+    overlaps the intent label and takes that token's activation. `read`
+    takes several positions in one pass: the intent label's last token (the
+    primary position in docs/PROBE.md), the reply's last token and the last
+    token before the reply.
     """
 
     mocked = False
@@ -189,6 +193,36 @@ class ModelLensExtractor:
         """The prompt and reply as one string, for reading."""
         return "".join(self.format_parts(prompt, reply))
 
+    def _intent_prefix(self, reply: str) -> tuple[list[int], list[tuple[int, int]]]:
+        """Return reply IDs and offsets through the final intent-label token."""
+        span = intent_value_span(reply)
+        if span is None:
+            raise ValueError("Completion has no unambiguous intent value.")
+        start, end = span
+        encoded = self.tokenizer(
+            reply, add_special_tokens=False, return_offsets_mapping=True
+        )
+        offsets = encoded["offset_mapping"]
+        positions = [
+            i for i, (left, right) in enumerate(offsets) if right > start and left < end
+        ]
+        if not positions:
+            raise ValueError("Tokenizer offsets do not cover the intent value.")
+        stop = positions[-1] + 1
+        return encoded["input_ids"][:stop], offsets[:stop]
+
+    def validate_completion_tokens(self, reply: str, saved: list[str]) -> None:
+        """Check vLLM token boundaries and decoded IDs up through the intent."""
+        ids, offsets = self._intent_prefix(reply)
+        pieces = [reply[left:right] for left, right in offsets]
+        if pieces != saved[: len(ids)] or any(
+            self.tokenizer.decode([token], clean_up_tokenization_spaces=False) != piece
+            for token, piece in zip(ids, pieces, strict=True)
+        ):
+            raise ValueError(
+                "vLLM and local tokenizer disagree before the intent token."
+            )
+
     def token_ids(self, prompt: str, reply: str) -> list[int]:
         """Prompt tokens followed by reply tokens.
 
@@ -199,10 +233,12 @@ class ModelLensExtractor:
         only IDs captured from vLLM would match exactly.
         """
         prefix, reply = self.format_parts(prompt, reply)
-        ids: list[int] = []
-        for part in (prefix, reply):
-            ids.extend(self.tokenizer(part, add_special_tokens=False)["input_ids"])
-        return ids
+        prefix_ids = self.tokenizer(prefix, add_special_tokens=False)["input_ids"]
+        if self.pooling == "intent_last":
+            reply_ids, _ = self._intent_prefix(reply)
+        else:
+            reply_ids = self.tokenizer(reply, add_special_tokens=False)["input_ids"]
+        return [*prefix_ids, *reply_ids]
 
     def extract(self, prompt: str, reply: str) -> list[float]:
         """Return the chosen layer's activations for the prompt and reply."""
@@ -216,7 +252,8 @@ class ModelLensExtractor:
             raise RuntimeError(f"No activation captured for {self.layer_name}.")
         pool = self.pool or _modellens_pool()
         # Batch of one: [1, tokens, hidden] pools to [1, hidden].
-        vector: list[float] = pool(activation, self.pooling)[0].tolist()
+        pooling = "last" if self.pooling == "intent_last" else self.pooling
+        vector: list[float] = pool(activation, pooling)[0].tolist()
         return _finite(vector)
 
     def reply_token_ids(self, reply: str) -> list[int]:
@@ -342,8 +379,9 @@ def _reply_logprobs(logits: Any, start: int, ids: list[int]) -> list[float]:
 
 
 def _finite(vector: list[float]) -> list[float]:
-    """Return `vector`, or raise if any value is NaN or infinite."""
-    if not all(math.isfinite(value) for value in vector):
+    """Return `vector`, or raise if it is empty or any value is NaN or
+    infinite."""
+    if not vector or not all(math.isfinite(value) for value in vector):
         raise ValueError("Activations must be finite numbers.")
     return vector
 

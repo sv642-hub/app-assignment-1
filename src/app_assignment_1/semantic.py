@@ -81,6 +81,8 @@ class SemanticMonitor:
         }
         # New samples, waiting for the gateway to save them.
         self.unsaved: list[MonitorSample] = []
+        # Each model's release epoch, stamped on its samples (MonitorSample).
+        self.epochs: dict[BackendName, int | None] = dict.fromkeys(self.windows)
         # Replies not scored because Jev and the model are not alike, since
         # the gateway started.
         self.not_compared: Counter[BackendName] = Counter()
@@ -103,6 +105,7 @@ class SemanticMonitor:
                 monitor="semantic",
                 outcome=sample,
                 traffic="rerouted" if rerouted else "own",
+                epoch=self.epochs[name],
             )
         )
 

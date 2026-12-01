@@ -562,3 +562,43 @@ def test_read_refuses_impossible_log_probabilities(bad):
     )
     with pytest.raises(ValueError, match="Log probabilities"):
         extractor.read("q", '{"intent": "a"}', [0])
+
+
+def test_probe_smoke_and_intent_token_alignment(monkeypatch):
+    from importlib import import_module
+
+    class OffsetTokenizer(FakeTokenizer):
+        def __call__(self, text, add_special_tokens, return_offsets_mapping=False):
+            data = super().__call__(text, add_special_tokens)
+            if return_offsets_mapping:
+                data["offset_mapping"] = [(i, i + 1) for i in range(len(text))]
+            return data
+
+        def decode(self, ids, clean_up_tokenization_spaces):
+            return "".join(ids)
+
+    class InspectingLens(FakeLens):
+        def run(self, tokens):
+            super().run(tokens)
+            # Also encode the question so a prompt change changes the vector.
+            self.last.rows[-1][1] = float(sum(map(ord, tokens.text)))
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    run_probe = import_module("run_probe")
+    tokenizer = OffsetTokenizer()
+    extractor = ModelLensExtractor(
+        InspectingLens(),
+        tokenizer,
+        layer=14,
+        pooling="intent_last",
+        pool=fake_pool,
+        to_batch=fake_batch,
+    )
+    report = run_probe.smoke(extractor)
+    assert report["hidden_size"] == 2
+    assert report["pooling"] == "intent_last"
+    reply = '{"intent":"card_arrival","reply":"","policy_facts":[]}'
+    extractor.validate_completion_tokens(reply, [*reply, "<|im_end|>"])
+    assert "".join(extractor.token_ids("example", reply)).endswith("card_arrival")
+    with pytest.raises(ValueError, match="disagree"):
+        extractor.validate_completion_tokens(reply, [reply])
