@@ -14,6 +14,7 @@ The [README](../README.md#monitor-and-controller) explains each part in detail; 
 | A model call fails | The call raises or times out | The other model answers the same request (`fallback_reason: "selected_backend_error"`); the failure goes into the model's window | Per request |
 | A model's reply is malformed | The format check | The customer gets a fixed "could not produce a valid reply" message; the failure goes into the window | Per request |
 | A model keeps failing | Failure rate of 50% or more (`APP_MONITOR_FAILURE_THRESHOLD`) over its last 20 calls (`APP_MONITOR_WINDOW`), with at least 5 calls (`APP_MONITOR_MIN_SAMPLES`) | The controller disables it for 60 s (`APP_CONTROLLER_COOLDOWN_SECONDS`). Its route's traffic goes to the other model (`selected_backend_disabled`) | Re-enabled with an empty window when the next request, Health check or Prometheus scrape after the cooldown looks at it |
+| A model hangs | A call runs past `APP_ATTEMPT_TIMEOUT_SECONDS` (6 s) while the other model could answer; 3 timeouts in a row (`APP_MONITOR_TIMEOUT_STREAK`) | The call is cut off and the other model answers that request. After 3 in a row the controller disables the model without waiting for 5 samples, so it is out about 18 s after the first hung call (3 × 6 s; not measured on real Qwen yet, and the 6 s limit rests on one eval run's latencies, not on tester load). Before this change, a hung model took 186 s to disable on real Qwen (6 requests at about 31 s each; measured on 26 Nov, 185.85 s). A model that is only slow, past 6 s on every call, is treated the same as a hung one. Draft target: under 30 s | As for a failing model. `gateway_fault_detection_seconds` records the time from the first failure to the disable |
 | The failing model is the only one left | Same as above | The controller does not disable it. It logs `kept_last_backend` once and keeps serving | When the rate drops below the threshold |
 | A model gives well-formed replies with the wrong intent | The semantic monitor: its intent disagrees with Jev's more than the baseline plus 0.15. Only replies where Jev and the model are both mocks or both real are compared | By default, nothing: status `above_baseline`, a red banner on Health, and an alert. With `APP_SEMANTIC_ACTIONS_ENABLED=true`, the controller disables it like a failing model, but only while the other model is answering | The cooldown, or an operator (see [PossibleWrongIntents](#possiblewrongintents)) |
 | The other model fails while one is disabled for wrong intents | The second model's call fails | The model disabled for its intents still answers, as a last resort (`fallback_reason` ending in `semantic_last_resort`): a possibly wrong intent beats a 503. A model disabled for failures or held by an operator is never a last resort | Per request |
@@ -22,12 +23,12 @@ The [README](../README.md#monitor-and-controller) explains each part in detail; 
 | The database is slow or down | A store write takes longer than `APP_STORE_TIMEOUT_SECONDS` (2 s) or fails | The customer still gets the reply, but it can't be looked up by id. Interventions that fail to save are kept and retried in order | When the database answers again |
 
 Two limits to keep in mind:
-- **Memory only:** the windows, cooldowns and operator holds live in the gateway process. A restart clears them; the intervention log survives in Postgres. Run one gateway worker.
+- **Per process:** the windows, cooldowns and operator holds live in the gateway process. With Postgres, a restart rebuilds them from the saved samples and interventions; with the memory store it clears them. Run one gateway worker.
 - **No Alertmanager:** alerts show in Prometheus and nowhere else, so someone has to look.
 
 ## Where to look
 
-1. **Health screen:** `http://localhost:8080/#/health`, refreshed every 5 seconds. It shows a banner when a model is out or above the semantic baseline, and a note while Jev is skipped. Below it are the monitor and semantic tables, recent requests and the intervention log.
+1. **Health screen:** `http://localhost:8080/#/health`, refreshed every 5 seconds. It shows a banner when a model is out or above the semantic baseline, and a note while Jev is skipped. Below it are each model's monitor, one line on Jev and the intent check, then tabs for the intervention log, releases, recent requests, usage and the controller rules (logs show five rows until you ask for all). The full Jev router and semantic monitor cards are on the Jev screen, under Settings in the sidebar.
 2. **`GET /v1/health`:** the same data as JSON. The fields that matter most here:
    - `status`: `degraded` when any model is unavailable, disabled or held;
    - `monitor`: per model, the samples, failures, `disabled_by_controller`, `disabled_for` (`failure` or `semantic`), `disabled_by_operator`, `disabled_for_seconds` and `answering`;
@@ -89,9 +90,10 @@ It clears 1 minute after the scrape works again.
 This alert covers the controller only. A model an operator holds shows `disabled_by_operator` on Health, but there is no metric or alert for holds.
 
 Check the newest `disabled` intervention for the model on Health. Its reason says what failed:
-- **`format failure rate ...`:** the replies were malformed. With a real model, look at its output. With the mocks, a fault is set: the chaos override, or `POST /v1/faults` with `bad_format`.
+- **`format failure rate ...`:** the replies were malformed: an unknown label, or policy facts missing or not on the card. Problems in the model's own text do not count here; they are in `gateway_discarded_text_problems_total`. With a real model, look at its output. With the mocks, a fault is set: the chaos override, or `POST /v1/faults` with `bad_format`.
 - **`call error rate ...`:** calls raised. With a real model, its server is down, unreachable or timing out. With the mocks: the outage override, or `/v1/faults` with `outage`.
 - **`failure rate ...`:** a mix of both.
+- **`N timeouts in a row ...`:** the model hung. With the mocks: `/v1/faults` with `hang`.
 - **`intent differs from Jev's on ...`:** a semantic disable, only with `APP_SEMANTIC_ACTIONS_ENABLED=true`. `disabled_for` is `semantic`, and the model still answers as a last resort. See [PossibleWrongIntents](#possiblewrongintents).
 
 Do:
@@ -119,7 +121,7 @@ It clears when the window's failure rate drops below 25%.
 
 It can fire only when `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE` is set. Without a baseline, the status is `no_baseline` and nothing is flagged.
 
-Check the semantic table on Health:
+Check the semantic table on the Jev screen:
 - **Coverage:** the rate only means something with enough Jev answers behind it. Low coverage gives the status `low_coverage`, not this alert.
 - **Mock mode:** Jev and both models share one keyword classifier, and the label-swap override sets a baseline of 0. Any disagreement there is a simulated fault: `compose.labelswap.yml`, or `/v1/faults` with `label_swap`.
 - **Real mode:** Jev can be wrong too, and the baseline is a placeholder until it is set from dev data. Look at recent requests before trusting the rate.
@@ -153,14 +155,14 @@ It clears 5 minutes after the last 503.
 
 ### ChatMostlyFailing
 
-**Critical.** More than 1 in 5 chat requests get a 503, for 5 minutes. Customers are mostly not getting answers. It also fires when no request has succeeded since the gateway started.
+**Critical.** More than 20% of chat requests (1 in 5) get a 503, for 5 minutes. Customers are mostly not getting answers. It also fires when no request has succeeded since the gateway started.
 
 Do, in order:
 1. On Health, find which models are out and why: disabled, held, or unavailable in config.
 2. Enable any model an operator holds, if it works.
 3. Clear any mock faults (`"fault": "none"` for each model) or return from an override with `docker compose up -d --wait`.
 4. With real models, check that their servers are up and reachable from the gateway.
-5. As a last resort, `docker compose restart gateway`. This clears the cooldowns, holds, windows and faults set through `/v1/faults`. The intervention log stays in Postgres.
+5. As a last resort, `docker compose restart gateway`. This clears faults set through `/v1/faults`. With Postgres, the windows, running cooldowns and holds come back after the restart, so a restart doesn't end a cooldown or a hold: use `/enable` for that.
 
 It clears when the share of 503s stays under 20%.
 
@@ -171,7 +173,7 @@ It clears when the share of 503s stays under 20%.
 Routing still works, but by word count only. The semantic monitor also loses its signal: without Jev's intent answer, replies score `no_signal` and coverage drops. So during a Jev outage [PossibleWrongIntents](#possiblewrongintents) can't fire, and Health shows `low_coverage` instead.
 
 Check:
-- `jev_breaker` on Health: an `open` state and its consecutive failures.
+- `jev_breaker`, on the Jev screen: an `open` state and its consecutive failures.
 - The logs: `Jev routing failed; using rule router (...)`. The type in brackets says why, for example `timeout` or an error code from the client.
 
 Do: in real mode, check the TypeSafe API key in `env/.env`, the network from the gateway, and the provider's status. The gateway needs no action: the breaker tries Jev again every 30 s and closes on the first success. In mock mode this should not happen; if it does, look at the logs.
@@ -180,7 +182,7 @@ It clears when most messages are routed by Jev again.
 
 ### ChatLatencyHigh
 
-**Warning.** p95 chat latency, measured inside the gateway and including 503s, is above 10 s for 10 minutes.
+**Warning.** The request latency p95, measured inside the gateway and including 503s, is above 10 s for 10 minutes. This is not the answer latency the dashboard compares with its 2 s and 4 s targets: that one leaves 503s out and is split by model (see [Metric definitions](#metric-definitions)).
 
 Check which part is slow:
 - **The models:** with the mocks, latency is simulated, 120 ms for the small model and 350 ms for the large one. So in mock mode, high latency points elsewhere. With real models, check their servers.
@@ -212,6 +214,70 @@ curl -fsS -X POST -H "$H" -H 'Content-Type: application/json' \
 ```
 
 - **The reason is public:** `GET /v1/health` lists it without a token, so never put customer data in it.
-- **Holds don't survive a restart:** re-apply a hold after restarting the gateway.
+- **Holds survive a restart with Postgres:** the gateway reads each model's last operator action at startup. With the memory store, re-apply a hold after restarting.
 - **Overrides replace the stack:** don't run the Compose fault overrides on the deployment testers use. They take over port 8080 and the default project. Use `/v1/faults`, or another machine.
 - **No new ports:** never publish the gateway, Postgres or Prometheus ports to debug. Use `docker compose exec`, as above.
+
+## Dashboard
+
+Grafana (at `/grafana`) has two dashboards. The summary on the app's Metrics screen has eight panels. The full dashboard, linked from there, plots the same series the alerts use, plus per-model latency percentiles, in-flight requests, Jev call latency and auth failures. Its rows and targets are listed in the README under Grafana dashboard. The *Time to detect a fault* panels (Self-healing row of the full dashboard) show how long the controller took from a model's first failure to disabling it, from `gateway_fault_detection_seconds`; they have data only once a model has been disabled for failures. The *1st vs 2nd Jev (reply check)* row compares the first Jev call, which sees only the customer's message, with the optional second call, which also sees the reply (off by default; one extra Jev call per checked request). *Qwen vs Jev intent agreement* (Reply quality) is a different measure: the model's own label against the first call. A hung model call shows first in *In-flight requests*, because a latency histogram only counts calls that have finished. The latency targets there (small under 2 s, large under 4 s at p95, answered requests only) and the availability target (99% answered) are proposals, not measured values.
+
+## Metric definitions
+
+The meaning of each metric, its formula and its target are in the metrics catalog, [`config/metrics.yaml`](../config/metrics.yaml), and the generated page [METRICS.md](METRICS.md). The dashboard, the alerts and these docs repeat its numbers, and `tests/test_metrics_catalog.py` fails when they differ. Three terms are easy to mix up:
+
+- **Answer latency p95** (`answer_latency_p95_seconds`): answered requests only, per model. The dashboard's 2 s and 4 s targets use it.
+- **Request latency p95** (`request_latency_p95_seconds`): every request including 503s, not split by model. `ChatLatencyHigh` uses it, with a 10 s threshold.
+- **Monitor failure rate** (`monitor_failure_rate`): format failures plus failed calls over the model's last calls. The controller and `ModelFailureRateRising` use it. It is not the share of replies that fail the format check (`format_check_pass_ratio`).
+
+Two more views of the same traffic differ during self-healing. The **escalation rate** is the share of answered requests the router sent down the complex route. The **large-model share** is the share the large model answered, so a standard request moved to the large model while the small one is disabled raises the second and not the first.
+
+## The second Jev call (reply check)
+
+Off by default. With `APP_JEV_REPLY_CHECK_ENABLED=true`, after the reply is built the gateway sends the customer's message and the reply to Jev once more, in the background. Jev answers the route and intent questions again and says whether the reply fits. The gateway compares those answers with the first call, which saw only the message. The customer never waits for it, a failure of it never opens the Jev circuit breaker, and neither the message nor the reply is stored.
+
+It costs one extra Jev call per checked request. Read the cost on the dashboard (row *1st vs 2nd Jev*) or in `gateway_reply_check_estimated_cost_usd_total` before leaving it on.
+
+Metrics: `gateway_reply_check_agreement_total{question,result}` (agree, disagree, no_signal), `gateway_reply_check_fit_total{result}`, `gateway_reply_check_latency_seconds{outcome}`, `gateway_reply_check_skipped_total{reason}` (no first answer, format fallback, breaker not closed, too many running), `gateway_reply_check_tokens_total` and `gateway_reply_check_enabled`. Rows are in `jev_reply_checks`. No alert is defined yet, because there is no measured baseline for how often the two calls agree.
+
+## Measuring a semantic baseline
+
+Use a dedicated real Jev and real Qwen gateway backed by Postgres. Run the
+Banking77 development split with semantic controller actions off. The runner
+records request IDs so the baseline tool can match the exact evaluation
+traffic to its Jev assessment.
+
+```bash
+uv run python scripts/run_eval.py run --target gateway \
+  --base-url http://127.0.0.1:8080 --dataset-csv data/banking77_split.csv \
+  --split dev --out dev-gateway.jsonl
+# Set APP_DATABASE_URL securely before exporting.
+uv run python scripts/export_analysis.py --out dev-export
+uv run python scripts/semantic_baseline.py dev-gateway.jsonl dev-export > dev-baseline.json
+```
+
+The report gives per-model and pooled disagreement, coverage, and exclusion
+counts. It uses format-passing replies on their original Jev route and skips
+escalations and fallback routes. Missing intent assessments lower coverage.
+Review coverage, sample sizes, exclusions, and differences between models before
+using the pooled rate as the shared `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE`.
+Collect a new baseline after changes to the prompts or model configuration.
+
+## Qwen usage and prompt versions
+
+Health and Prometheus report Qwen input and output tokens when vLLM supplies
+them. To estimate token-priced cost, set both
+`APP_QWEN_INPUT_PRICE_PER_MILLION_USD` and
+`APP_QWEN_OUTPUT_PRICE_PER_MILLION_USD` to JSON maps from model name to USD per
+million tokens. For example, an input map may be
+`{"qwen3-1.7b":0.05,"qwen3-4b":0.10}`. Use your own accounting rates for both
+maps. A missing price or incomplete token usage leaves a call unpriced. Health
+shows the number of priced calls. The estimate covers parsed provider replies,
+including fallback and escalation attempts that completed. Failed calls may
+have used tokens outside this estimate. Self-hosted GPU charges are tracked
+separately by the infrastructure provider.
+
+Health, request traces, and gateway evaluation output expose `prompt_version`.
+It fingerprints the real Jev questions, the enabled reply check instructions,
+and the real Qwen system prompts and reply schemas used by the gateway.
+The gateway also includes the prompt ID in its settings fingerprint.

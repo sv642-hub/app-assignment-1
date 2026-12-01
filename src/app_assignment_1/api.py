@@ -9,14 +9,20 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from loguru import logger
 from prometheus_client import CONTENT_TYPE_LATEST
 
+from app_assignment_1 import __version__
 from app_assignment_1.auth import require_operator
 from app_assignment_1.config import Settings, get_settings
 from app_assignment_1.jev import TypeSafeJevRouter, create_jev_http_client
 from app_assignment_1.labels import load_labels
+from app_assignment_1.logs import annotate, configure_logging
+from app_assignment_1.middleware import RequestContextMiddleware
+from app_assignment_1.ratelimit import RateLimiter
 from app_assignment_1.real_backends import open_vllm_backends
+from app_assignment_1.releases import AlreadyServing, NoRollbackTarget, UnknownVersion
 from app_assignment_1.router import MockJevRouter, Router
 from app_assignment_1.schemas import (
     BackendConfig,
@@ -29,8 +35,10 @@ from app_assignment_1.schemas import (
     JevBreakerStatus,
     JevFaultConfig,
     JevFaultRequest,
+    ModelRelease,
     OperatorRequest,
     RecentRequest,
+    ReleaseRequest,
 )
 from app_assignment_1.service import (
     BackendUnavailable,
@@ -38,8 +46,33 @@ from app_assignment_1.service import (
     Gateway,
     LastUsableBackend,
     NotAMock,
+    ReleaseNotSaved,
+    ReleaseSaveUnknown,
+    ReleasesNotLoaded,
 )
 from app_assignment_1.store import Store, create_store
+from app_assignment_1.streaming import stream_chat
+
+UNKNOWN_SAVE = (
+    "Could not confirm the release change was saved, so it was not made. The "
+    "gateway saves the release it kept as a newer change once the store "
+    "answers. Until then, a restart may serve the change"
+)
+NOT_LOADED = (
+    "The saved releases could not be read, so no release change can be made "
+    "yet; nothing changed. Try again once the store answers"
+)
+
+
+def client_key(request: Request, trust_forwarded_for: bool) -> str:
+    """Who a request counts as for the rate limit: its network address, or,
+    behind the proxy, the last X-Forwarded-For entry (the one the proxy added)."""
+    if trust_forwarded_for:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        last = forwarded.rsplit(",", 1)[-1].strip()
+        if last:
+            return last
+    return request.client.host if request.client else "unknown"
 
 
 def create_app(
@@ -47,9 +80,13 @@ def create_app(
     router: Router | None = None,
     store: Store | None = None,
 ) -> FastAPI:
+    """Build the FastAPI app with its routes, settings, router and store."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Open the store and backends at startup and save pending data at shutdown."""
         configured = settings or get_settings()
+        configure_logging(configured.log_level, configured.log_format)
         opened = store or create_store(configured)
         async with AsyncExitStack() as stack:
             if router is not None:
@@ -71,6 +108,8 @@ def create_app(
             )
             gateway = Gateway(configured, chosen, backends, store=opened)
             await opened.open()
+            await gateway.restore_releases()
+            await gateway.restore()
             app.state.gateway = gateway
             app.state.operator_token = configured.operator_token
             try:
@@ -79,14 +118,34 @@ def create_app(
                 await gateway.finish_saves()
                 await opened.close()
 
+    startup_settings = settings or get_settings()
+    limiter = RateLimiter(
+        startup_settings.rate_limit_per_minute, startup_settings.rate_limit_burst
+    )
+
+    async def limit_rate(request: Request) -> None:
+        """Refuse with 429 and Retry-After when the client is over the limit."""
+        wait = limiter.check(client_key(request, startup_settings.trust_forwarded_for))
+        if wait is not None:
+            logger.warning("Rate limit hit; retry in {}s", wait)
+            raise HTTPException(
+                429,
+                f"Too many requests. Try again in {wait} seconds.",
+                headers={"Retry-After": str(wait)},
+            )
+
     app = FastAPI(
-        title="Smart AI Gateway (mock prototype)",
-        version="0.2.0",
+        title="Smart AI Gateway",
+        version=__version__,
         description=(
-            "Fictional policy replies from mock Qwen backends. Jev is a local "
-            "mock unless APP_JEV_MODE=real, which sends each message to TypeSafe."
+            "Fictional policy replies. The Qwen backends are mocks unless "
+            "APP_PROVIDER_MODE=real, which calls vLLM; Jev is a local mock unless "
+            "APP_JEV_MODE=real, which sends each message to TypeSafe."
         ),
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        RequestContextMiddleware, max_body_bytes=startup_settings.max_body_bytes
     )
 
     @app.exception_handler(RequestValidationError)
@@ -103,22 +162,74 @@ def create_app(
     @app.post(
         "/v1/chat",
         response_model=ChatResponse,
-        responses={503: {"description": "No backend available"}},
+        dependencies=[Depends(limit_rate)],
+        responses={
+            413: {"description": "The request body is over APP_MAX_BODY_BYTES"},
+            422: {"description": "The message is empty or over 2000 characters"},
+            429: {"description": "Too many requests; see the Retry-After header"},
+            503: {"description": "No backend available"},
+        },
     )
-    async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
+    async def chat(
+        payload: ChatRequest, request: Request, response: Response
+    ) -> ChatResponse:
+        """Answer one customer message through the gateway."""
         gateway: Gateway = request.app.state.gateway
+        # A reply belongs to one customer: no cache may keep it.
+        response.headers["Cache-Control"] = "no-store"
         try:
-            return await gateway.chat(payload.message)
+            reply = await gateway.chat(payload.message)
+            annotate(
+                model=reply.trace.model,
+                route=reply.trace.route,
+                reply_source=reply.trace.reply_source,
+                format_check=reply.trace.format_check,
+            )
+            return reply
         except BackendUnavailable as exc:
+            # The mock wording stays as it was, for scripts and docs that match it.
+            mocks = all(getattr(b, "mocked", True) for b in gateway.backends)
             detail = (
                 "deadline_exceeded"
                 if isinstance(exc, DeadlineExceeded)
                 else "No mock backend is available"
+                if mocks
+                else "No model is available"
             )
             raise HTTPException(503, detail) from exc
 
+    @app.post(
+        "/v1/chat/stream",
+        dependencies=[Depends(limit_rate)],
+        response_class=StreamingResponse,
+        responses={
+            200: {
+                "description": "Server-Sent Events: `progress` events, then one "
+                "`result` (the /v1/chat JSON) or one `error` "
+                "(`status`, `code`, `message`).",
+                "content": {"text/event-stream": {}},
+            },
+            413: {"description": "The request body is over APP_MAX_BODY_BYTES"},
+            422: {"description": "The message is empty or over 2000 characters"},
+            429: {"description": "Too many requests; see the Retry-After header"},
+        },
+    )
+    async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+        """The same as /v1/chat, but streams progress while a slow answer is
+        written, so the page is never left unchanged."""
+        gateway: Gateway = request.app.state.gateway
+        return StreamingResponse(
+            stream_chat(
+                gateway, payload.message, startup_settings.stream_heartbeat_seconds
+            ),
+            media_type="text/event-stream",
+            # No cache, and no buffering by Caddy or nginx.
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
     @app.get("/v1/requests/{request_id}", response_model=ChatResponse)
     async def get_request(request_id: UUID, request: Request) -> ChatResponse:
+        """Return a saved chat response by its request id, or 404."""
         gateway: Gateway = request.app.state.gateway
         result = await gateway.store.get_request(request_id)
         if result is None:
@@ -127,6 +238,7 @@ def create_app(
 
     @app.get("/v1/health", response_model=HealthResponse)
     async def health(request: Request) -> HealthResponse:
+        """Report the gateway's models, monitors and controller state."""
         gateway: Gateway = request.app.state.gateway
         breaker = gateway.jev_breaker
         # Only the backends decide the status. While the Jev breaker is open the
@@ -153,6 +265,8 @@ def create_app(
                 )
                 for r in await gateway.store.recent_requests(20)
             ],
+            releases=gateway.releases.stats(),
+            release_history=await gateway.store.recent_release_events(20),
             usage=list(gateway.usage.values()),
             backends=[b.config for b in gateway.backends],
             monitor=monitor,
@@ -165,6 +279,7 @@ def create_app(
                 cooldown_seconds=breaker.cooldown,
             ),
             settings_version=gateway.settings_version,
+            prompt_version=gateway.prompt_version,
             semantic=gateway.semantic.stats(),
             semantic_rules=gateway.semantic.rules,
             jev_usage=gateway.jev_usage(),
@@ -204,6 +319,78 @@ def create_app(
         return gateway.controller.stats()
 
     @app.post(
+        "/v1/operator/models/{name}/release",
+        response_model=ModelRelease,
+        dependencies=[Depends(require_operator)],
+        responses={
+            404: {"description": "The model has no such version"},
+            409: {"description": "The model already serves that version"},
+            503: {
+                "description": "The change was not made: it could not be saved,"
+                " or the saved releases could not be read"
+            },
+        },
+    )
+    async def deploy_release(
+        name: BackendName, payload: ReleaseRequest, request: Request
+    ) -> ModelRelease:
+        """Deploy a version to a model. The controller watches it, and rolls it
+        back if it fails before it is confirmed. Replaces any fault set with
+        /v1/faults."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return await gateway.deploy_release(name, payload.version, payload.reason)
+        except UnknownVersion:
+            raise HTTPException(
+                404, f"{name} has no version {payload.version}"
+            ) from None
+        except AlreadyServing:
+            raise HTTPException(
+                409, f"{name} already serves {payload.version}"
+            ) from None
+        except ReleaseNotSaved:
+            raise HTTPException(
+                503, "The release change could not be saved; nothing changed"
+            ) from None
+        except ReleaseSaveUnknown:
+            raise HTTPException(503, UNKNOWN_SAVE) from None
+        except ReleasesNotLoaded:
+            raise HTTPException(503, NOT_LOADED) from None
+
+    @app.post(
+        "/v1/operator/models/{name}/rollback",
+        response_model=ModelRelease,
+        dependencies=[Depends(require_operator)],
+        responses={
+            409: {"description": "The model has no version to roll back to"},
+            503: {
+                "description": "The change was not made: it could not be saved,"
+                " or the saved releases could not be read"
+            },
+        },
+    )
+    async def rollback_release(
+        name: BackendName, request: Request, payload: OperatorRequest | None = None
+    ) -> ModelRelease:
+        """Put a model back on its rollback target, the last version known to
+        be good."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return await gateway.rollback_release(
+                name, (payload or OperatorRequest()).reason
+            )
+        except NoRollbackTarget:
+            raise HTTPException(409, f"{name} has no version to roll back to") from None
+        except ReleaseNotSaved:
+            raise HTTPException(
+                503, "The release change could not be saved; nothing changed"
+            ) from None
+        except ReleaseSaveUnknown:
+            raise HTTPException(503, UNKNOWN_SAVE) from None
+        except ReleasesNotLoaded:
+            raise HTTPException(503, NOT_LOADED) from None
+
+    @app.post(
         "/v1/faults",
         response_model=BackendConfig,
         dependencies=[Depends(require_operator)],
@@ -239,6 +426,7 @@ def create_app(
     # the OpenAPI docs. Prometheus scrapes it on the Compose network.
     @app.get("/metrics", include_in_schema=False)
     async def metrics(request: Request) -> Response:
+        """Serve the Prometheus metrics (internal; Caddy does not proxy this path)."""
         gateway: Gateway = request.app.state.gateway
         return Response(gateway.metrics.render(), media_type=CONTENT_TYPE_LATEST)
 
