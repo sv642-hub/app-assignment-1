@@ -21,7 +21,7 @@ The run is labelled from the gateway: `MOCK Qwen` while `/v1/health` says `mode`
 - **Mock:** the expected intent and route of each message are asserted, because the mocks match keywords and always give the same answer.
 - **Real:** the expectations come from the mock keywords, and a real model may answer differently. The script only counts how often the intent and route matched and prints that as `MEASURED`. It does not fail on disagreement and sets no pass threshold. Treat those counts as seven test messages, not an accuracy result; use the eval runner for accuracy.
 
-Once Yanzhen's vLLM client is wired in as the backends, run it the same way. No result from real Qwen has been recorded by this script yet.
+**First real run, December 2, 2026:** main at `8f486d8`, real Jev and real Qwen, on a separate stack on the CPU instance. 54 passed, 0 failed, 0 skipped. Intent and route matched the keyword expectation on 7 of 7 messages. Latency over the 7 replies: median 679 ms, max 1,050 ms. That is seven fixed messages, not an accuracy result. It cost 7 TypeSafe calls.
 
 ## Prometheus
 

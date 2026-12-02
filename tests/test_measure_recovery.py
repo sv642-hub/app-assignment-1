@@ -495,9 +495,9 @@ def run_named(tmp_path, name, **overrides):
     return result
 
 
-def test_the_catalog_has_groups_a_to_e():
-    assert mr.GROUPS == ["A", "B", "C", "D", "E"]
-    assert len(mr.CATALOG) == 20
+def test_the_catalog_has_groups_a_to_g():
+    assert mr.GROUPS == ["A", "B", "C", "D", "E", "F", "G"]
+    assert len(mr.CATALOG) == 28
     assert mr.chosen(None, None) == ["B1", "B2", "B3"]
     assert mr.chosen(["outage", "D4"], ["E"]) == ["B1", "D4", "E1", "E2", "E3", "E4"]
 
@@ -685,3 +685,122 @@ def test_a_disable_of_a_model_with_no_fault_is_false():
     result = mr.summarize("B2", replies, 0.5)
     assert result.false_interventions == 1
     assert not result.ok
+
+
+def run_with(tmp_path, name, settings_overrides=None, infra=None, **overrides):
+    """Run one scenario in process, with a fake Docker runner for F1-F3."""
+    from dataclasses import replace
+
+    spec = replace(mr.CATALOG[name], **overrides)
+    app = create_app(settings(tmp_path, **(settings_overrides or {})))
+    with TestClient(app) as client:
+        gateway = mr.Gateway(transport(client), TOKEN)
+        gateway.infra = infra
+        result = mr.run_scenario(gateway, spec, interval=0, timeout=10)
+        health = client.get("/v1/health").json()
+    return result, health
+
+
+def test_f4_jev_down_opens_the_breaker_and_jev_comes_back(tmp_path):
+    result, health = run_with(tmp_path, "F4", {"jev_breaker_cooldown_seconds": 1})
+    assert result.ok, (result.problems, result.error)
+    assert result.extra["breaker_opened"]
+    # 5 failures open it, and the rule router answers throughout.
+    assert result.extra["requests_to_breaker_open"] == 5
+    assert result.extra["jev_back_seconds"] > 0
+    assert result.unavailable == 0
+    assert health["jev_breaker"]["state"] == "closed"
+
+
+def test_f5_jev_slow_costs_the_timeout_until_the_breaker_opens(tmp_path):
+    from dataclasses import replace
+
+    slow = (replace(mr.CATALOG["F5"].jev[0], seconds=0.3),)
+    result, _ = run_with(
+        tmp_path,
+        "F5",
+        {"jev_timeout_seconds": 0.1, "jev_breaker_cooldown_seconds": 1},
+        jev=slow,
+    )
+    assert result.ok, (result.problems, result.error)
+    before = result.extra["latency_ms_before_breaker_open"]
+    after = result.extra["latency_ms_after_breaker_open"]
+    assert before > after
+
+
+def test_f4_without_a_mock_jev_is_a_clear_error(tmp_path, monkeypatch):
+    gateway = mr.Gateway(lambda *a: (409, {"detail": "Jev is real"}), TOKEN)
+    with pytest.raises(RuntimeError, match="APP_JEV_MODE=mock"):
+        gateway.jev_fault("outage")
+
+
+def test_g1_a_slow_model_answers_slower_and_is_not_disabled(tmp_path):
+    from dataclasses import replace
+
+    slow = (replace(mr.CATALOG["G1"].faults[0], seconds=0.3),)
+    result, _ = run_with(tmp_path, "G1", faults=slow, fault_requests=4)
+    assert result.ok, (result.problems, result.error)
+    assert not result.detected
+    assert result.extra["added_latency_ms"] > 150
+
+
+def test_g2_a_hung_model_is_disabled_after_its_timeouts(tmp_path):
+    result, _ = run_with(tmp_path, "G2", {"attempt_timeout_seconds": 0.2})
+    assert result.ok, (result.problems, result.error)
+    assert result.detected and result.restored
+    # The large model answers each hung request, so customers see no apology.
+    assert result.bad_replies_before_detect == 0
+    assert result.requests_to_detect == 3
+
+
+def test_g3_a_bad_prompt_is_caught_by_the_semantic_monitor(tmp_path):
+    result, _ = run_with(tmp_path, "G3")
+    assert result.ok, (result.problems, result.error)
+    assert result.detected
+    # Well-formed replies: the failure monitor sees nothing.
+    assert all(r.format_check == "passed" for r in result.replies if r.status == 200)
+    assert result.bad_replies_before_detect > 0
+
+
+def test_f1_and_f3_stop_the_service_and_start_it_again(tmp_path):
+    for name, service in (("F1", "postgres"), ("F3", "prometheus")):
+        calls: list[tuple[str, str]] = []
+        result, _ = run_with(
+            tmp_path,
+            name,
+            infra=lambda a, s, calls=calls: calls.append((a, s)),
+            fault_seconds=0.3,
+        )
+        assert calls == [("stop", service), ("start", service)]
+        assert result.ok, (result.problems, result.error)
+        if name == "F1":
+            saved = result.extra["saved_while_stopped"]
+            # The memory store does not depend on Postgres.
+            assert saved["saved"] == saved["sent"] > 0
+
+
+def test_f2_restarts_once_after_the_disable(tmp_path):
+    calls: list[tuple[str, str]] = []
+    result, _ = run_with(
+        tmp_path, "F2", infra=lambda a, s: calls.append((a, s)), after_detect=1
+    )
+    assert calls == [("restart", "gateway")]
+    assert result.error is None, result.error
+    assert result.detected
+    assert "disable_survived_restart" in result.extra
+    assert result.extra["restart_seconds"] >= 0
+
+
+def test_infra_scenarios_need_docker(tmp_path):
+    result, _ = run_with(tmp_path, "F1", fault_seconds=0.1)
+    assert result.error and "--docker" in result.error
+
+
+def test_main_skips_infra_scenarios_without_docker(tmp_path, monkeypatch, capsys):
+    app = create_app(settings(tmp_path))
+    with TestClient(app) as client:
+        monkeypatch.setenv("APP_OPERATOR_TOKEN", TOKEN)
+        monkeypatch.setattr(mr, "http_transport", lambda base: transport(client))
+        code = mr.main(["--scenario", "F1"])
+    assert code == 1
+    assert "pass --docker" in capsys.readouterr().out
