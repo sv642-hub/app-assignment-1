@@ -136,6 +136,28 @@ class Settings(BaseSettings):
     # escalations are still reported with it off.
     escalation_enabled: bool = False
     escalation_threshold: float = Field(default=0.5, ge=0, le=1)
+    # The linear probe as Jev's fallback and support (probe_live.py). off: not
+    # used. shadow: after each small-model reply, score it in the background
+    # for the monitor, next to Jev's intent answer; never delays the customer.
+    # fallback: shadow, and when Jev is out (the rule router routed the
+    # message) score the small model's reply on the request path; below the
+    # threshold the large model answers too. If the probe fails or is slow,
+    # escalation uses token confidence as configured above.
+    probe_mode: Literal["off", "shadow", "fallback"] = "off"
+    # The probe's weights and threshold (scripts/probe_live_fit.py export).
+    probe_weights_path: Path = Path("config/probe.json")
+    # Overrides the threshold in the weights file; None keeps the file's, which
+    # escalated 30% of dev replies.
+    probe_escalation_threshold: float | None = Field(default=None, gt=0, lt=1)
+    # The vLLM pooling server that returns the activations (compose.gpu-probe.yml),
+    # on the GPU host's private IP. Needed when provider_mode is real and the
+    # probe is on; it takes the same key as the other vLLM servers.
+    probe_base_url: AnyHttpUrl | None = None
+    probe_served_model: str = Field(default="qwen3-1.7b-probe", min_length=1)
+    # Longest wait for a score on the request path, when Jev is out.
+    probe_timeout_seconds: float = Field(default=1.0, gt=0, le=10)
+    # Background scores running at once; more are skipped, not queued.
+    probe_max_in_flight: int = Field(default=8, ge=1, le=1000)
     request_deadline_seconds: float = Field(default=45, gt=0, le=600)
     alternate_reserve_seconds: float = Field(default=15, gt=0, le=600)
     # Longest one call to a model may take while the other model could still
@@ -293,6 +315,10 @@ class Settings(BaseSettings):
                 "control characters inside it"
             )
         self.vllm_api_key = SecretStr(value)
+        if self.probe_mode != "off" and self.probe_base_url is None:
+            raise ValueError(
+                "probe_mode with provider_mode 'real' needs APP_PROBE_BASE_URL"
+            )
         return self
 
 

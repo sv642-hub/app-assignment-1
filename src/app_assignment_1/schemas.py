@@ -85,6 +85,12 @@ class Trace(StrictModel):
     # The large model answered because the small model's score was below the
     # threshold.
     escalated: bool = False
+    # Which score decided escalation: token_confidence (escalation_score), or
+    # probe (probe_score) while Jev was out with APP_PROBE_MODE=fallback.
+    escalation_signal: Literal["token_confidence", "probe"] | None = None
+    # The live probe's score of the small model's reply, when it was taken on
+    # the request path (Jev out). Background scores are in probe_scores.
+    probe_score: float | None = Field(default=None, ge=0, le=1)
 
 
 class ChatResponse(StrictModel):

@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from app_assignment_1.api import create_app
 from app_assignment_1.config import PUBLIC_DATABASE_PASSWORD, Settings
-from app_assignment_1.records import JevAssessment, ReplyCheck
+from app_assignment_1.records import JevAssessment, ProbeScore, ReplyCheck
 from app_assignment_1.router import MockJevRouter
 from app_assignment_1.schemas import (
     KEPT_REASON_MARKER,
@@ -335,6 +335,43 @@ def test_reply_check_is_saved_without_text(
         "does_not_fit",
     )  # fmt: skip
     assert ReplyCheck.model_validate(row[8]) == check
+
+
+def test_probe_score_is_saved_without_text(
+    make_store: MakeStore, request: pytest.FixtureRequest
+) -> None:
+    score = ProbeScore(
+        request_id=uuid4(),
+        finished_at=datetime(2026, 12, 1, 8, 0, tzinfo=UTC),
+        use="support",
+        mocked=False,
+        status="ok",
+        latency_ms=40.0,
+        score=0.2,
+        threshold=0.05,
+        qwen_intent="card_arrival",
+        jev_intent="lost_or_stolen_card",
+    )
+
+    async def body(store: Store) -> None:
+        await store.save_probe_score(score)
+
+    store = make_store()
+    run(store, body)
+    if isinstance(store, MemoryStore):
+        assert list(store.probe_scores) == [score]
+        return
+    with psycopg.connect(request.getfixturevalue("postgres_url")) as conn:
+        row = conn.execute(
+            "SELECT use, status, mocked, score, threshold, qwen_intent,"
+            " jev_intent, jev_agrees, escalated"
+            " FROM probe_scores WHERE request_id = %s",
+            (score.request_id,),
+        ).fetchone()
+    assert row == (
+        "support", "ok", False, 0.2, 0.05, "card_arrival", "lost_or_stolen_card",
+        False, False,
+    )  # fmt: skip
 
 
 def test_postgres_copies_the_escalation_fields_into_columns(

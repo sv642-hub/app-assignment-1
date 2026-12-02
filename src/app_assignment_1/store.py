@@ -23,7 +23,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from app_assignment_1.config import PUBLIC_DATABASE_PASSWORD, Settings
-from app_assignment_1.records import JevAssessment, ReplyCheck
+from app_assignment_1.records import JevAssessment, ProbeScore, ReplyCheck
 from app_assignment_1.schemas import (
     KEPT_REASON_MARKER,
     ChatResponse,
@@ -69,6 +69,10 @@ class Store(Protocol):
     async def save_reply_check(self, check: ReplyCheck) -> None:
         """Keep the second Jev call's record. Saved after the request, on its
         own, so a failure here never touches the request."""
+        ...
+
+    async def save_probe_score(self, score: ProbeScore) -> None:
+        """Keep a live probe score. Saved after the request, on its own."""
         ...
 
     async def get_request(self, request_id: UUID) -> ChatResponse | None:
@@ -160,6 +164,7 @@ class MemoryStore:
         # Two per request, so this keeps about as many calls as requests.
         self.jev_assessments: deque[JevAssessment] = deque(maxlen=2 * limit)
         self.reply_checks: deque[ReplyCheck] = deque(maxlen=limit)
+        self.probe_scores: deque[ProbeScore] = deque(maxlen=limit)
         # About two per request: a failure sample and a semantic one.
         self.monitor_samples: deque[MonitorSample] = deque(maxlen=4 * limit)
         self.monitor_sample_ids: set[UUID] = set()
@@ -195,6 +200,10 @@ class MemoryStore:
     async def save_reply_check(self, check: ReplyCheck) -> None:
         """Keep a second-call record."""
         self.reply_checks.append(check)
+
+    async def save_probe_score(self, score: ProbeScore) -> None:
+        """Keep a probe score."""
+        self.probe_scores.append(score)
 
     async def get_request(self, request_id: UUID) -> ChatResponse | None:
         """Return a kept request, or None."""
@@ -433,6 +442,33 @@ class PostgresStore:
                     check.route_agrees,
                     check.intent_agrees,
                     Jsonb(check.model_dump(mode="json")),
+                ),
+            )
+
+    async def save_probe_score(self, score: ProbeScore) -> None:
+        """Insert a probe score."""
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO probe_scores
+                    (request_id, finished_at, use, status, mocked, latency_ms,
+                     score, threshold, qwen_intent, jev_intent, jev_agrees,
+                     escalated)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    score.request_id,
+                    score.finished_at,
+                    score.use,
+                    score.status,
+                    score.mocked,
+                    score.latency_ms,
+                    score.score,
+                    score.threshold,
+                    score.qwen_intent,
+                    score.jev_intent,
+                    score.jev_agrees,
+                    score.escalated,
                 ),
             )
 

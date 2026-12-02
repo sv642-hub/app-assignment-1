@@ -35,6 +35,11 @@ class ScoredReply(BackendReply):
     # mock, and the tokens are None when the logprobs are missing or odd.
     raw_completion: str | None = None
     completion_token_texts: list[str] | None = None
+    # The token IDs vLLM read and generated, when the backend asked for them
+    # (`return_token_ids`, only with APP_PROBE_MODE on). The live probe sends
+    # them to its scoring server (probe_live.py). Never stored or logged.
+    prompt_token_ids: list[int] | None = None
+    completion_token_ids: list[int] | None = None
 
 
 def intent_value_span(content: str) -> tuple[int, int] | None:

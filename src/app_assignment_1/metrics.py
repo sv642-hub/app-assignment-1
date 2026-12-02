@@ -71,6 +71,10 @@ ESCALATION_OUTCOMES = (
 )
 
 
+PROBE_USES = ("fallback", "support")
+PROBE_STATUSES = ("ok", "no_input", "timeout", "error")
+
+
 class GatewayMetrics:
     """The Prometheus metrics for one gateway, kept in its own registry."""
 
@@ -279,6 +283,37 @@ class GatewayMetrics:
         )
         for outcome in ESCALATION_OUTCOMES:
             self.escalations.labels(outcome)
+        self.probe_latency = Histogram(
+            "gateway_probe_latency_seconds",
+            "Time of one live probe score, by use (fallback: on the request "
+            "path while Jev is out; support: in the background) and status "
+            "(ok, no_input, timeout, error).",
+            ["use", "status"],
+            buckets=LATENCY_BUCKETS,
+            registry=self.registry,
+        )
+        for use in PROBE_USES:
+            for status in PROBE_STATUSES:
+                self.probe_latency.labels(use, status)
+        self.probe_score = Histogram(
+            "gateway_probe_score",
+            "The live probe's score of a small-model reply (chance its intent "
+            "is right), by use and by whether Jev's intent agreed with the "
+            "small model's (no_signal when Jev gave none).",
+            ["use", "jev"],
+            buckets=(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1),
+            registry=self.registry,
+        )
+        for use in PROBE_USES:
+            for result in AGREEMENT_RESULTS:
+                self.probe_score.labels(use, result)
+        self.probe_skipped = Counter(
+            "gateway_probe_skipped",
+            "Small-model replies the probe did not score, by reason.",
+            ["reason"],
+            registry=self.registry,
+        )
+        self.probe_skipped.labels("busy")
         self.registry.register(_GatewayStateCollector(gateway))
 
     def render(self) -> bytes:

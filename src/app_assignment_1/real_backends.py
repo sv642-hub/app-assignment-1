@@ -11,6 +11,7 @@ from pydantic import AnyHttpUrl, TypeAdapter
 
 from app_assignment_1.config import Settings
 from app_assignment_1.labels import load_labels
+from app_assignment_1.probe_live import VLLMProbeScorer, load_weights
 from app_assignment_1.schemas import BackendConfig, BackendName, PolicyCard
 from app_assignment_1.vllm import VLLMBackend, build_system_prompt
 
@@ -77,6 +78,27 @@ async def open_vllm_backends(
                 retry_attempts=settings.backend_retry_attempts,
                 retry_base_seconds=settings.backend_retry_base_seconds,
                 retry_max_seconds=settings.backend_retry_max_seconds,
+                # The live probe reads the small model's token IDs.
+                return_token_ids=(
+                    settings.probe_mode != "off" and config.route == "standard"
+                ),
             )
         )
     return backends
+
+
+async def open_probe_scorer(
+    settings: Settings, stack: AsyncExitStack
+) -> VLLMProbeScorer | None:
+    """The real probe scorer when APP_PROBE_MODE is on, else None. `stack`
+    closes its HTTP client on exit. Fails at startup if the weights file is
+    missing or its probe did not pass the gate."""
+    if settings.probe_mode == "off":
+        return None
+    if settings.probe_base_url is None:
+        raise ValueError("APP_PROBE_MODE with real Qwen needs APP_PROBE_BASE_URL")
+    weights = await asyncio.to_thread(load_weights, settings.probe_weights_path)
+    client = await stack.enter_async_context(
+        create_vllm_http_client(settings, settings.probe_base_url)
+    )
+    return VLLMProbeScorer(client, weights, settings.probe_served_model)

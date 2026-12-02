@@ -25,7 +25,13 @@ from app_assignment_1.logs import add_tokens
 from app_assignment_1.metrics import GatewayMetrics
 from app_assignment_1.monitor import RESTORE_ACTIONS, SEMANTIC_REASON, Controller
 from app_assignment_1.no_match import no_match_reply
-from app_assignment_1.records import JevAssessment, ReplyCheck, check_call
+from app_assignment_1.probe_live import MockProbeScorer, ProbeScorer
+from app_assignment_1.records import (
+    JevAssessment,
+    ProbeScore,
+    ReplyCheck,
+    check_call,
+)
 from app_assignment_1.releases import Releases, load_catalog
 from app_assignment_1.router import (
     JevAnswer,
@@ -194,6 +200,14 @@ class PendingCheck:
     # check is saved only after its request, and never without it.
     saved: asyncio.Event = field(default_factory=asyncio.Event)
     request_saved: bool = False
+    # For the live probe (probe_live.py): the small model's reply when it
+    # passed the format check, its intent and Jev's, and the score already
+    # taken on the request path while Jev was out. The reply object holds
+    # token IDs only in memory; none of it is stored but the record.
+    probe_reply: BackendReply | None = None
+    qwen_intent: str | None = None
+    jev_intent: str | None = None
+    probe_record: ProbeScore | None = None
 
 
 @dataclass
@@ -217,8 +231,11 @@ class Gateway:
         backends: Sequence[Backend] | None = None,
         clock: Callable[[], float] = time.monotonic,
         store: Store | None = None,
+        probe: ProbeScorer | None = None,
     ):
-        """Build the monitors, controller and releases from the settings."""
+        """Build the monitors, controller and releases from the settings.
+        `probe` scores small-model replies when APP_PROBE_MODE is on; the
+        mock scorer is used when it is left out and the backends are mocks."""
         if settings.provider_mode == "real" and (
             backends is None or any(getattr(b, "mocked", True) for b in backends)
         ):
@@ -255,6 +272,24 @@ class Gateway:
         self.reply_check_input_tokens = 0
         self.reply_check_output_tokens = 0
         self.pending_checks: set[asyncio.Task[None]] = set()
+        # The live probe: Jev's fallback and support (probe_live.py).
+        self.probe_mode = settings.probe_mode
+        self.probe: ProbeScorer | None = None
+        if self.probe_mode != "off":
+            if probe is None and settings.provider_mode == "real":
+                # create_app builds the real scorer (probe_live.py).
+                raise ValueError("APP_PROBE_MODE with real Qwen needs the scorer")
+            self.probe = probe or MockProbeScorer()
+        self.probe_threshold = (
+            settings.probe_escalation_threshold
+            if settings.probe_escalation_threshold is not None
+            else self.probe.threshold
+            if self.probe is not None
+            else 0.5
+        )
+        self.probe_timeout = settings.probe_timeout_seconds
+        self.pending_probes: set[asyncio.Task[None]] = set()
+        self.probe_max = settings.probe_max_in_flight
         self.store = store or MemoryStore(settings.request_store_limit)
         # Each store write waits at most this long, so a database outage
         # delays a reply by seconds, not by the pool's 30-second default.
@@ -451,7 +486,12 @@ class Gateway:
         s = self.settings
         return settings_version(
             s,
-            (s.intents_path, s.labels_path, s.policy_cards_path),
+            (s.intents_path, s.labels_path, s.policy_cards_path)
+            + (
+                (s.probe_weights_path,)
+                if s.probe_mode != "off" and s.probe_weights_path.exists()
+                else ()
+            ),
             [b.config.model_dump(mode="json") for b in self.backends],
             prompt_version=self.prompt_version,
         )
@@ -816,6 +856,7 @@ class Gateway:
         # Started before the saves, as its own task: the customer never waits
         # for it, and a cancelled request does not stop it.
         self._start_reply_check(pending)
+        self._start_probe(pending)
         # By now the failure monitor and the metrics have counted this reply,
         # so a cancel must not stop the saves: the saved requests would no
         # longer match the counts, and the controller has already handed its
@@ -865,8 +906,10 @@ class Gateway:
         """At shutdown, before the store closes: wait for saves still running,
         such as those of requests the server cancelled, then save anything
         noticed since the last request (a /metrics scrape can see a re-enable)."""
-        while self.pending_saves or self.pending_checks:
-            await asyncio.wait(self.pending_saves | self.pending_checks)
+        while self.pending_saves or self.pending_checks or self.pending_probes:
+            await asyncio.wait(
+                self.pending_saves | self.pending_checks | self.pending_probes
+            )
         await self.save_interventions()
 
     async def _save_request(
@@ -885,6 +928,88 @@ class Gateway:
             logger.warning("Could not save request ({})", type(exc).__name__)
             return False
         return True
+
+    async def _probe_score(
+        self,
+        request_id: UUID,
+        reply: BackendReply,
+        use: Literal["fallback", "support"],
+        timeout: float,
+        qwen_intent: str,
+        jev_intent: str | None,
+    ) -> ProbeScore:
+        """Score one small-model reply with the probe. Never raises: a failure
+        is a record with no score, and a metric."""
+        assert self.probe is not None
+        start = perf_counter()
+        score: float | None = None
+        status: Literal["ok", "no_input", "timeout", "error"]
+        try:
+            score = await asyncio.wait_for(self.probe.score(reply, timeout), timeout)
+        except TimeoutError:
+            status = "timeout"
+        except Exception as exc:  # ProbeError, or anything unexpected
+            logger.warning("Probe call failed ({})", type(exc).__name__)
+            status = "error"
+        else:
+            status = "ok" if score is not None else "no_input"
+        elapsed = perf_counter() - start
+        self.metrics.probe_latency.labels(use, status).observe(elapsed)
+        if score is not None:
+            agreement = _agreement(jev_intent, qwen_intent)
+            self.metrics.probe_score.labels(use, agreement).observe(score)
+        return ProbeScore(
+            request_id=request_id,
+            finished_at=datetime.now(UTC),
+            use=use,
+            mocked=self.probe.mocked,
+            status=status,
+            latency_ms=elapsed * 1000,
+            score=score,
+            threshold=self.probe_threshold,
+            qwen_intent=qwen_intent,
+            jev_intent=jev_intent,
+        )
+
+    def _start_probe(self, pending: PendingCheck) -> None:
+        """Save the request-path score, or score the small model's reply in
+        the background for the monitor (support). Never delays the reply."""
+        if self.probe is None:
+            return
+        if pending.probe_record is None and pending.probe_reply is None:
+            return
+        if pending.probe_record is None and len(self.pending_probes) >= self.probe_max:
+            self.metrics.probe_skipped.labels("busy").inc()
+            return
+        task = asyncio.create_task(self._run_probe(pending))
+        self.pending_probes.add(task)
+        task.add_done_callback(self.pending_probes.discard)
+
+    async def _run_probe(self, pending: PendingCheck) -> None:
+        """Score in the background if not scored yet, then save the record
+        once its request is saved."""
+        record = pending.probe_record
+        if record is None:
+            assert pending.probe_reply is not None and pending.qwen_intent is not None
+            record = await self._probe_score(
+                pending.request_id,
+                pending.probe_reply,
+                "support",
+                self.probe_timeout,
+                pending.qwen_intent,
+                pending.jev_intent,
+            )
+        # As with the reply check: only after the request is saved, and only
+        # if it was.
+        await pending.saved.wait()
+        if not pending.request_saved:
+            return
+        try:
+            await asyncio.wait_for(
+                self.store.save_probe_score(record), self.store_timeout
+            )
+        except Exception as exc:
+            logger.warning("Could not save probe score ({})", type(exc).__name__)
 
     def _start_reply_check(self, pending: PendingCheck) -> None:
         """Start the second Jev call as its own task, or count why not."""
@@ -1529,20 +1654,48 @@ class Gateway:
         )
         escalation_score: float | None = None
         escalated = False
-        if backend.config.route == "standard" and not shaped.format_errors:
+        small_ok = backend.config.route == "standard" and not shaped.format_errors
+        small_reply = generated if small_ok else None
+        small_intent = shaped.intent
+        jev_intent = result.intent.choice if result is not None else None
+        if small_ok:
             escalation_score = getattr(generated, "label_confidence", None)
         if escalation_score is not None:
             self.metrics.escalation_score.observe(escalation_score)
-        if (
+        # Which score decides escalation: the probe's while Jev is out (probe
+        # fallback mode), else token confidence, also when the probe fails.
+        probe_record: ProbeScore | None = None
+        signal: Literal["token_confidence", "probe"] | None = None
+        unsure = (
             escalation_score is not None
             and escalation_score < self.escalation_threshold
-        ):
+        )
+        enabled = self.escalation_enabled
+        if small_ok and self.probe_mode == "fallback" and router_name == "rule_router":
+            remaining = self.request_deadline - (perf_counter() - start)
+            probe_record = await self._probe_score(
+                request_id,
+                generated,
+                "fallback",
+                max(min(self.probe_timeout, remaining), 0.001),
+                small_intent,
+                None,
+            )
+            if probe_record.score is not None:
+                signal = "probe"
+                unsure = probe_record.score < self.probe_threshold
+                # Fallback mode is its own switch: the probe escalates while
+                # Jev is out even with APP_ESCALATION_ENABLED off.
+                enabled = True
+        if signal is None and escalation_score is not None:
+            signal = "token_confidence"
+        if unsure:
             # The small model looks unsure: the large model answers too, if it
             # can, within the time left. Its reply is used only if it passes
             # the format check; otherwise the customer keeps the small reply.
             large = next(b for b in self.backends if b is not backend)
             remaining = self.request_deadline - (perf_counter() - start)
-            if not self.escalation_enabled:
+            if not enabled:
                 outcome = "shadow"
             elif large in tried or not self.usable(large):
                 outcome = "large_unusable"
@@ -1572,10 +1725,16 @@ class Gateway:
                     else:
                         outcome = "escalated"
                         escalated = True
-                        reasons.append("low_confidence_escalation")
+                        reasons.append(
+                            "probe_escalation"
+                            if signal == "probe"
+                            else "low_confidence_escalation"
+                        )
                         attempted_latency += large.config.latency_ms
                         backend, generated, shaped = large, big, big_shaped
             self.metrics.escalations.labels(outcome).inc()
+        if probe_record is not None:
+            probe_record = probe_record.model_copy(update={"escalated": escalated})
         intent, reply, facts = shaped.intent, shaped.reply, shaped.facts
         format_errors, uncarded = shaped.format_errors, shaped.uncarded
 
@@ -1611,6 +1770,8 @@ class Gateway:
                 prompt_version=self.prompt_version,
                 escalation_score=escalation_score,
                 escalated=escalated,
+                escalation_signal=signal,
+                probe_score=probe_record.score if probe_record else None,
             ),
         )
         trace = response.trace
@@ -1628,5 +1789,9 @@ class Gateway:
             reply=reply,
             first=result,
             format_failed=bool(format_errors),
+            probe_reply=small_reply if self.probe is not None else None,
+            qwen_intent=small_intent,
+            jev_intent=jev_intent,
+            probe_record=probe_record,
         )
         return response, jev, pending

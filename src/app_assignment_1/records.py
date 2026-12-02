@@ -241,3 +241,38 @@ class ReplyCheck(StrictModel):
         if self.jev_model is None or self.input_tokens is None:
             raise ValueError("An ok check needs the model and token counts")
         return self
+
+
+class ProbeScore(StrictModel):
+    """One live probe score of a small-model reply (probe_live.py).
+
+    `use` says why it was scored: `fallback` on the request path while Jev was
+    out, where it decided escalation, or `support` in the background for the
+    monitor. `jev_intent` is Jev's intent answer from the same request, when it
+    gave one, so the score sits next to Jev's view; `qwen_intent` is the small
+    model's. Neither the message nor the reply is stored.
+    """
+
+    request_id: UUID
+    finished_at: AwareDatetime
+    use: Literal["fallback", "support"]
+    mocked: bool
+    status: Literal["ok", "no_input", "timeout", "error"]
+    latency_ms: float = Field(ge=0)
+    score: float | None = Field(default=None, ge=0, le=1)
+    threshold: float = Field(gt=0, lt=1)
+    qwen_intent: str
+    jev_intent: str | None = None
+    escalated: bool = False
+
+    @model_validator(mode="after")
+    def check_score(self) -> "ProbeScore":
+        """A score is there exactly when the call answered."""
+        if (self.score is not None) != (self.status == "ok"):
+            raise ValueError("score is set exactly when status is ok")
+        return self
+
+    @property
+    def jev_agrees(self) -> bool | None:
+        """Whether Jev's intent matches the small model's; None without Jev."""
+        return None if self.jev_intent is None else self.jev_intent == self.qwen_intent

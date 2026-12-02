@@ -22,7 +22,7 @@ from app_assignment_1.labels import load_labels
 from app_assignment_1.logs import annotate, configure_logging
 from app_assignment_1.middleware import RequestContextMiddleware
 from app_assignment_1.ratelimit import RateLimiter
-from app_assignment_1.real_backends import open_vllm_backends
+from app_assignment_1.real_backends import open_probe_scorer, open_vllm_backends
 from app_assignment_1.releases import AlreadyServing, NoRollbackTarget, UnknownVersion
 from app_assignment_1.router import MockJevRouter, Router
 from app_assignment_1.schemas import (
@@ -148,7 +148,12 @@ def create_app(
                 if configured.provider_mode == "real"
                 else None
             )
-            gateway = Gateway(configured, chosen, backends, store=opened)
+            probe = (
+                await open_probe_scorer(configured, stack)
+                if configured.provider_mode == "real"
+                else None
+            )
+            gateway = Gateway(configured, chosen, backends, store=opened, probe=probe)
             await opened.open()
             await gateway.restore_releases()
             await gateway.restore()

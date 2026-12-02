@@ -209,9 +209,9 @@ components:
     items:
       - built: "Gate passed offline: AUROC 0.981 vs 0.681"
       - built: "Same AUROC on vLLM's own activations (0.980)"
-      - todo: "Jev out: decides escalation to 4B"
-      - todo: "Jev up: scores each reply for the monitor"
-      - todo: "Scoring server on the GPU, off the customer path"
+      - simulated: "Jev out: decides escalation to 4B"
+      - simulated: "Jev up: scores each reply for the monitor"
+      - todo: "Scoring server on the GPU (not yet run)"
 
   ci:
     title: CI smoke tests (GitHub Actions)
