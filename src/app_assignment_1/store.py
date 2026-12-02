@@ -12,6 +12,7 @@ import asyncio
 import logging
 from collections import Counter, OrderedDict, deque
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
@@ -53,6 +54,11 @@ class Store(Protocol):
 
     async def close(self) -> None:
         """Close the store."""
+
+    async def ping(self) -> None:
+        """Return if the store answers a trivial query; raise if it cannot.
+        The readiness check calls it."""
+        ...
 
     async def save_request(
         self, response: ChatResponse, jev: Sequence[JevAssessment] = ()
@@ -102,6 +108,16 @@ class Store(Protocol):
         that were not."""
         ...
 
+    async def commit_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
+        """Save one operator deploy or rollback, before the gateway applies it,
+        and return it as saved, with `at` set to when the write was made. The
+        gateway's own clock was read before the write, and replies to the old
+        version keep arriving during it; a restart cuts the monitor windows at
+        the saved time, so it clears the same replies the running gateway did.
+        Saving the same change again returns the saved copy. A different
+        change under the same (backend, revision) raises RevisionTaken."""
+        ...
+
     async def recent_release_events(self, limit: int) -> list[ReleaseEvent]:
         """The last `limit` release changes, oldest first."""
         ...
@@ -118,6 +134,12 @@ class Store(Protocol):
         """The release change with the highest revision for each model: what
         it served last."""
         ...
+
+
+def same_change(a: ReleaseEvent, b: ReleaseEvent) -> bool:
+    """Whether two events are the same change, ignoring `at`, which the store
+    sets when it commits an operator change."""
+    return a.model_copy(update={"at": b.at}) == b
 
 
 class RevisionTaken(Exception):
@@ -159,6 +181,9 @@ class MemoryStore:
     async def close(self) -> None:
         """Nothing to close."""
         pass
+
+    async def ping(self) -> None:
+        """Memory is always there."""
 
     async def save_request(
         self, response: ChatResponse, jev: Sequence[JevAssessment] = ()
@@ -241,6 +266,15 @@ class MemoryStore:
         if taken:
             raise RevisionTaken(taken)
 
+    async def commit_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
+        """Save one release change; repeating the same change returns the saved one."""
+        saved = self.saved_revisions.get((event.backend, event.revision))
+        if saved is not None and same_change(saved, event):
+            return saved
+        stamped = event.model_copy(update={"at": datetime.now(UTC)})
+        await self.save_release_events([stamped])
+        return stamped
+
     async def recent_release_events(self, limit: int) -> list[ReleaseEvent]:
         """Return the newest release events, oldest first."""
         return list(self.release_events)[-limit:] if limit > 0 else []
@@ -300,6 +334,12 @@ class PostgresStore:
     async def close(self) -> None:
         """Close the pool."""
         await self.pool.close()
+
+    async def ping(self) -> None:
+        """Run `SELECT 1` on a pooled connection (the pool's own timeout
+        applies), so a database that is down or full raises."""
+        async with self.pool.connection() as conn:
+            await conn.execute("SELECT 1")
 
     async def save_request(
         self, response: ChatResponse, jev: Sequence[JevAssessment] = ()
@@ -473,10 +513,19 @@ class PostgresStore:
             async with conn.cursor() as cur:
                 await cur.executemany(
                     "INSERT INTO monitor_samples"
-                    " (id, at, model, monitor, outcome, traffic)"
-                    " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                    " (id, at, model, monitor, outcome, traffic, epoch)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT (id) DO NOTHING",
                     [
-                        (s.id, s.at, s.model, s.monitor, s.outcome, s.traffic)
+                        (
+                            s.id,
+                            s.at,
+                            s.model,
+                            s.monitor,
+                            s.outcome,
+                            s.traffic,
+                            s.epoch,
+                        )
                         for s in items
                     ],
                 )
@@ -486,7 +535,7 @@ class PostgresStore:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 """
-                SELECT id, at, model, monitor, outcome, traffic FROM (
+                SELECT id, at, model, monitor, outcome, traffic, epoch FROM (
                     SELECT *, row_number() OVER (
                         PARTITION BY model, monitor, traffic ORDER BY seq DESC
                     ) AS newest
@@ -506,8 +555,9 @@ class PostgresStore:
                 monitor=monitor,
                 outcome=outcome,
                 traffic=traffic,
+                epoch=epoch,
             )
-            for id, at, model, monitor, outcome, traffic in rows
+            for id, at, model, monitor, outcome, traffic, epoch in rows
         ]
 
     async def save_release_events(self, items: Sequence[ReleaseEvent]) -> None:
@@ -565,6 +615,42 @@ class PostgresStore:
                         taken.append(item)
         if taken:
             raise RevisionTaken(taken)
+
+    async def commit_release_change(self, event: ReleaseEvent) -> ReleaseEvent:
+        """Save one release change; repeating the same change returns the saved one."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"""
+                INSERT INTO model_releases (at, backend, action, version,
+                    from_version, rollback_target, actor, reason, revision)
+                VALUES (clock_timestamp(), %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (backend, revision) DO NOTHING
+                RETURNING {RELEASE_COLUMNS}
+                """,
+                (
+                    event.backend,
+                    event.action,
+                    event.version,
+                    event.from_version,
+                    event.rollback_target,
+                    event.actor,
+                    event.reason,
+                    event.revision,
+                ),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                # A row was already there: the same change saved before is
+                # fine; a different one is a conflict.
+                cur = await conn.execute(
+                    f"SELECT {RELEASE_COLUMNS} FROM model_releases"
+                    " WHERE backend = %s AND revision = %s",
+                    (event.backend, event.revision),
+                )
+                row = await cur.fetchone()
+                if row is None or not same_change(event, _release_event(row)):
+                    raise RevisionTaken([event])
+        return _release_event(row)
 
     async def recent_release_events(self, limit: int) -> list[ReleaseEvent]:
         """Read the newest release events, oldest first."""

@@ -285,6 +285,10 @@ class MonitorSample(StrictModel):
         "ok", "format_failure", "call_error", "agree", "disagree", "no_signal"
     ]
     traffic: Literal["own", "rerouted"] | None = None
+    # The revision of the model's last deploy or rollback when the sample was
+    # taken, None before any. A restart drops a sample whose epoch is not the
+    # one the store ends on, so replies to a replaced version never come back.
+    epoch: int | None = None
 
 
 class Intervention(StrictModel):
@@ -521,6 +525,16 @@ class SemanticRules(StrictModel):
     alert_margin: float = Field(ge=0, le=1)
     # Whether the controller disables a model that is above the baseline.
     actions_enabled: bool
+
+
+class ReadyResponse(StrictModel):
+    """The readiness check: can this gateway serve a customer right now?"""
+
+    status: Literal["ready", "not_ready"]
+    # "ok" or "failed" for the database; "ok", "unreachable" or "disabled" for
+    # each model. A disabled model was taken out by the controller or config.
+    database: Literal["ok", "failed"]
+    models: dict[str, Literal["ok", "unreachable", "disabled"]]
 
 
 class HealthResponse(StrictModel):

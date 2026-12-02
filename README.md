@@ -39,7 +39,7 @@ The gateway runs a small in-memory self-healing loop, the first piece of the pla
 - **Action limit:** the controller never disables the last usable backend. It logs `kept_last_backend` instead and keeps serving.
 - **Visibility:** the request that triggers an action shows it in `trace.controller_action` and in that reply's details. `GET /v1/health` lists samples, format failures, call errors, failure rate and disabled status for each backend, the last 50 interventions with their reasons, and the controller rules. It also lists `recent_requests`, up to 20 retained requests that got a reply, newest first, with `completed_at`, route, actual model, fallback reason and format check, but no request id. `usage` gives attempted, completed and failed calls for each model since startup, including fallback attempts; token and cost fields are `null` in mock mode. The **Health** screen shows the same data and refreshes every 5 seconds.
 
-The failure monitor watches format failures and failed calls only. It does not know whether an intent or reply is correct. The intervention log is kept in the store (see [Storage](#storage)), so with Postgres it survives a restart. With Postgres, each window sample is saved too, and at startup the gateway rebuilds the windows from the newest samples and resumes any cooldown still running. Samples from before a model's last re-enable are left out, because a re-enable clears its window. That includes a cooldown that ended while the gateway was stopped: samples from before its end are left out. A release deploy or rollback clears the windows too, so samples from before a model's last one are left out. Each model's last re-enable and operator action are read however old they are, so a long run of newer interventions can't hide them. Each sample has an id, so a save retried after a cancel stores it once. Operator holds come back too, and an operator enable ends the cooldown for good. A resumed cooldown keeps its reason, so a model disabled for its intents is still a last resort. With semantic actions on, the semantic window also starts after the last re-enable, as it does while running. With the memory store, everything starts empty after a restart.
+The failure monitor watches format failures and failed calls only. It does not know whether an intent or reply is correct. The intervention log is kept in the store (see [Storage](#storage)), so with Postgres it survives a restart. With Postgres, each window sample is saved too, and at startup the gateway rebuilds the windows from the newest samples and resumes any cooldown still running. Samples from before a model's last re-enable are left out, because a re-enable clears its window. That includes a cooldown that ended while the gateway was stopped: samples from before its end are left out. A release deploy or rollback clears the windows too, so samples from before a model's last one are left out. An operator's deploy or rollback is dated by the store when it writes the change, not when the gateway planned it, so replies to the old version that finish during the write are left out after a restart, as they are while running. Each model's last re-enable and operator action are read however old they are, so a long run of newer interventions can't hide them. Each sample has an id, so a save retried after a cancel stores it once. Operator holds come back too, and an operator enable ends the cooldown for good. A resumed cooldown keeps its reason, so a model disabled for its intents is still a last resort. With semantic actions on, the semantic window also starts after the last re-enable, as it does while running. With the memory store, everything starts empty after a restart.
 
 Do not run the overrides below on the deployment testers use. They use the default Compose project and port 8080, so they replace the running stack and reset its history. Use your own machine or a different host.
 
@@ -580,6 +580,8 @@ git pull --ff-only
 docker compose -p app-assignment-1 up -d --build --wait
 ```
 
+If the host has been deployed with `deploy/deploy.sh`, or `env/deploy.env` sets `SITE_ADDRESS` or `COMPOSE_EXTRA_FILES`, update with `docker compose -p app-assignment-1 build && deploy/start.sh start` instead: the plain `up` leaves out `compose.https.yml`, `compose.real.yml` and the release images, so it would bring back the mocks and port 8080 until the next boot.
+
 Allow inbound TCP **8080** in the instance's security group and host firewall. Keep the existing SSH access rule. Do not publish the gateway or database ports. If 8080 is already occupied, identify that service before stopping anything.
 
 To have the stack come back by itself after the instance is shelved and unshelved, install the [start-at-boot unit](#start-at-boot).
@@ -663,7 +665,7 @@ APP_VLLM_API_KEY="$(cat ~/.vllm_api_key)" \
   docker compose -p PROJECT -f compose.yml -f compose.real.yml up -d --wait
 ```
 
-Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends.
+Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends. That one-off command lasts only until the next boot or deploy. To keep real Qwen, put `COMPOSE_EXTRA_FILES=compose.real.yml` in `env/deploy.env` and run `deploy/start.sh start`; the boot unit, `deploy/deploy.sh` and a rollback then all keep it. The key is read from `~/.vllm_api_key` (`VLLM_KEY_FILE`) unless `APP_VLLM_API_KEY` is set.
 
 **Check that the servers are not public**, from your laptop. This must fail:
 
@@ -685,10 +687,10 @@ Both instances get shelved to save allocation. A systemd unit on each starts its
 
 | Instance | Unit | What it starts |
 | --- | --- | --- |
-| CPU | `smart-gateway-cpu.service` | `compose.yml` under the project name it already runs as, from the images of the last deploy (no build) |
+| CPU | `smart-gateway-cpu.service` | `deploy/start.sh start`: the same Compose files `deploy/deploy.sh` uses (HTTPS, the release images of the last deploy, `COMPOSE_EXTRA_FILES`), no build, no pull |
 | GPU | `smart-gateway-gpu.service` | `compose.gpu.yml` as project `smart-gateway-gpu`, `vllm-small` first, then `vllm-large` |
 
-Each unit runs `down` and then `up -d --wait`, so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
+Each unit runs `down` and then `up -d --wait` (the CPU unit through `deploy/start.sh`), so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
 - `VLLM_BIND_IP` is still this host's address
 - `MODEL_CACHE_DIR` is mounted and holds both pinned models in full: every file of the revisions in `compose.gpu.yml`, with no unfinished download
 - `nvidia-smi` sees the GPU
@@ -697,12 +699,12 @@ It gives the IP, the volume and the GPU up to 5 minutes to appear after boot. If
 
 **Install**, once per instance, from its checkout. Starting the unit restarts that stack once: a few seconds on the CPU instance, a few minutes on the GPU host while the models load.
 
-On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and the folder in CONFIG FILES. The unit must use both, or its `down` misses the running stack and its `up` fails on port 8080.
+On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and the folder in CONFIG FILES. The unit must use both, or its `down` misses the running stack and its `up` fails on its port. It runs as the account that runs `deploy/deploy.sh`, because the deploy state (`~/.smart-gateway`) and `env/deploy.env` belong to that account.
 
 ```bash
 # CPU instance, in the folder that `docker compose ls` shows; PROJECT is its NAME
 PROJECT=app-assignment-1
-sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" \
+sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" -e "s|USER_NAME|$(id -un)|g" \
   deploy/autostart/smart-gateway-cpu.service \
   | sudo tee /etc/systemd/system/smart-gateway-cpu.service >/dev/null
 sudo systemctl daemon-reload
@@ -731,7 +733,7 @@ sudo systemctl restart smart-gateway-gpu
 
 To run the GPU checks by hand, from the checkout: `deploy/autostart/gpu-preflight.sh && echo ready`.
 
-Deploying an update does not change: `git pull` and `docker compose -p app-assignment-1 up -d --build --wait` as above. The next boot starts the newly built images. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
+To deploy an update by hand: `git pull --ff-only && docker compose -p app-assignment-1 build && deploy/start.sh start`, which starts the new images with the same files as the boot unit. The next boot starts them too. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
 
 ## Offline evaluation
 
@@ -844,6 +846,10 @@ Other things these runs show (from `score --top 10`; the November 26 run showed 
 From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
 
 Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, the escalation sweep and the dev split with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
+
+### Jev route-order result
+
+On November 29, 2026, `scripts/evaluate_jev_order.py` sent all 1,989 dev-split messages to the real Jev four times each, twice with the `standard` route option listed first and twice with `complex` first (7,956 calls, none failed). Swapping the order changed the route on 1.76% of messages (95% CI 1.28–2.26), against 1.03% (0.70–1.38) for two calls in the same order. The difference, 0.73 points (0.35–1.13), is real but small. Jev picked the option listed first 50.0% of the time (49.8–50.3), so there is no detectable first-position preference in the route chosen. The probability `p_standard` moved 0.35 points (0.14–0.56) towards the option listed first, too small to matter, so the gateway's option order can stay. Only the route question was tested. Data, settings and the full summary: [`results/`](results/README.md).
 
 ## Tests and project layout
 

@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,6 +62,9 @@ class FakeTokenizer:
         assert add_special_tokens is False
         return {"input_ids": list(text)}
 
+    def decode(self, ids):
+        return "".join(ids)
+
 
 def fake_batch(ids):
     return FakeTokens("".join(ids))
@@ -71,6 +75,11 @@ class FakeActivation:
 
     def __init__(self, rows):
         self.rows = rows
+
+    def __getitem__(self, index):
+        batch, position = index
+        assert batch == 0
+        return FakeVector(self.rows[position])
 
 
 def fake_pool(activation, pooling):
@@ -387,3 +396,209 @@ def test_from_pretrained_uses_the_gateway_defaults(monkeypatch):
 
     no_system = ModelLensExtractor.from_pretrained(layer=3, system_prompt="")
     assert no_system.system_prompt is None
+
+
+class WordTokenizer(FakeTokenizer):
+    """Tokens of up to three characters, so a token can span the label's end."""
+
+    def __call__(self, text, add_special_tokens):
+        assert add_special_tokens is False
+        return {"input_ids": [text[i : i + 3] for i in range(0, len(text), 3)]}
+
+
+def fake_logprobs(logits, start, ids):
+    """Token j of the reply gets log probability -(j + 1) / 10."""
+    return [-(j + 1) / 10 for j in range(len(ids))]
+
+
+def positions_extractor(tokenizer=None, layers=28, lens=None):
+    return ModelLensExtractor(
+        lens or FakeLens(layers),
+        tokenizer or FakeTokenizer("t"),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        system_prompt="rules",
+        logprobs=fake_logprobs,
+    )
+
+
+def test_label_index_is_the_last_token_of_the_intent_value():
+    extractor = positions_extractor()
+    reply = '{"intent": "card_arrival", "reply": ""}'
+    index = extractor.label_token_index(reply)
+    # One token per character: the last is the "l" of "card_arrival".
+    assert reply[index] == "l"
+    assert reply[: index + 1].endswith('"card_arrival')
+
+
+def test_label_index_takes_the_token_that_ends_past_the_value():
+    extractor = positions_extractor(WordTokenizer("t"))
+    reply = '{"intent": "x", "r": 1}'
+    # Tokens: '{"i' 'nte' 'nt"' ': "' 'x",' ...; "x" ends inside the fifth.
+    assert extractor.label_token_index(reply) == 4
+
+
+@pytest.mark.parametrize("reply", ["{}", '{"intent": ""}', "not json"])
+def test_label_index_is_none_without_an_intent_value(reply):
+    assert positions_extractor().label_token_index(reply) is None
+
+
+def test_extract_positions_reads_every_position_in_one_pass():
+    lens = FakeLens()
+    extractor = positions_extractor(lens=lens)
+    reply = '{"intent": "ab", "reply": ""}'
+    vectors = extractor.extract_positions("q", reply, [4, 8])
+    assert set(vectors) == {
+        (position, layer)
+        for position in ("last", "label", "prompt")
+        for layer in (4, 8)
+    }
+    assert lens.attached == ["model.layers.4", "model.layers.8"]
+    # The fake lens gives each character its code: "last" is the closing "}",
+    # "label" the "b" that ends the intent value.
+    assert vectors["last", 4] == [float(ord("}")), 1.0]
+    assert vectors["label", 8] == [float(ord("b")), 1.0]
+    # The same text `extract` reads, so `last` matches it.
+    assert vectors["last", 4] == extractor.extract("q", reply)
+    # `prompt` is the last token before the reply: the "\n" that ends the
+    # template's "<|im_start|>assistant\n".
+    assert vectors["prompt", 4] == [float(ord("\n")), 1.0]
+
+
+def test_extract_positions_skips_label_without_an_intent_value():
+    vectors = positions_extractor().extract_positions("q", "{}", [3])
+    assert set(vectors) == {("last", 3), ("prompt", 3)}
+
+
+def test_extract_positions_rejects_an_unknown_layer():
+    with pytest.raises(ValueError, match="model.layers.9"):
+        positions_extractor(layers=5).extract_positions("q", "{}", [1, 9])
+
+
+def test_extract_positions_rejects_non_finite_activations():
+    def nan_pool(activation, pooling):
+        return [FakeVector([float("nan")])]
+
+    extractor = ModelLensExtractor(
+        FakeLens(), FakeTokenizer(), 0, pool=nan_pool, to_batch=fake_batch
+    )
+    with pytest.raises(ValueError, match="finite"):
+        extractor.extract_positions("q", '{"intent": "a"}', [0])
+
+
+def test_reply_token_texts_decode_each_token():
+    extractor = positions_extractor(WordTokenizer("t"))
+    assert extractor.reply_token_texts('{"a": 1}') == ['{"a', '": ', "1}"]
+
+
+def test_label_span_covers_every_token_of_the_value():
+    extractor = positions_extractor(WordTokenizer("t"))
+    reply = '{"intent": "card_arrival", "r": 1}'
+    # Tokens of three characters: '{"i' 'nte' 'nt"' ': "' 'car' 'd_a' 'rri'
+    # 'val' '", ' ...; the value runs from "car" (4) to "val" (7).
+    assert extractor.label_token_span(reply) == (4, 7)
+    assert extractor.label_token_index(reply) == 7
+
+
+def test_label_span_counts_a_token_that_also_holds_the_quote():
+    extractor = positions_extractor(WordTokenizer("t"))
+    # Tokens: '{"i' 'nte' 'nt"' ': "' 'x",' ...; the value "x" shares its token.
+    assert extractor.label_token_span('{"intent": "x", "r": 1}') == (4, 4)
+
+
+def test_read_scores_the_reply_with_the_models_own_probabilities():
+    extractor = positions_extractor()
+    reply = '{"intent": "ab"}'
+    reading = extractor.read("q", reply, [2])
+    # One token per character: "a" and "b" are tokens 12 and 13, with log
+    # probabilities -1.3 and -1.4 from the fake.
+    assert reading.confidences["label_joint"] == pytest.approx(math.exp(-2.7))
+    assert reading.confidences["label_mean"] == pytest.approx(math.exp(-1.35))
+    assert reading.confidences["label_min"] == pytest.approx(math.exp(-1.4))
+    mean = -sum((j + 1) / 10 for j in range(len(reply))) / len(reply)
+    assert reading.confidences["reply_mean"] == pytest.approx(math.exp(mean))
+    assert set(reading.vectors) == {("last", 2), ("label", 2), ("prompt", 2)}
+
+
+def test_read_gives_only_the_reply_score_without_a_label():
+    reading = positions_extractor().read("q", "{}", [2])
+    assert set(reading.confidences) == {"reply_mean"}
+
+
+def test_logprobs_get_the_logits_and_the_reply_start():
+    seen = {}
+
+    def recording(logits, start, ids):
+        seen.update(logits=logits, start=start, ids=ids)
+        return [-0.5] * len(ids)
+
+    lens = FakeLens()
+    lens.run = lambda tokens: "the logits"
+    extractor = ModelLensExtractor(
+        lens,
+        FakeTokenizer("t"),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        system_prompt="rules",
+        logprobs=recording,
+    )
+    lens.get_layer_activation = lambda name: FakeActivation([[1.0, 1.0]] * 200)
+    extractor.read("q", "{}", [0])
+    prefix, _ = extractor.format_parts("q", "{}")
+    assert seen == {"logits": "the logits", "start": len(prefix), "ids": ["{", "}"]}
+
+
+@pytest.mark.parametrize("bad", [[0.1], [float("nan")], []])
+def test_read_refuses_impossible_log_probabilities(bad):
+    extractor = ModelLensExtractor(
+        FakeLens(),
+        FakeTokenizer(),
+        0,
+        pool=fake_pool,
+        to_batch=fake_batch,
+        logprobs=lambda logits, start, ids: bad,
+    )
+    with pytest.raises(ValueError, match="Log probabilities"):
+        extractor.read("q", '{"intent": "a"}', [0])
+
+
+def test_probe_smoke_and_intent_token_alignment(monkeypatch):
+    from importlib import import_module
+
+    class OffsetTokenizer(FakeTokenizer):
+        def __call__(self, text, add_special_tokens, return_offsets_mapping=False):
+            data = super().__call__(text, add_special_tokens)
+            if return_offsets_mapping:
+                data["offset_mapping"] = [(i, i + 1) for i in range(len(text))]
+            return data
+
+        def decode(self, ids, clean_up_tokenization_spaces):
+            return "".join(ids)
+
+    class InspectingLens(FakeLens):
+        def run(self, tokens):
+            super().run(tokens)
+            # Also encode the question so a prompt change changes the vector.
+            self.last.rows[-1][1] = float(sum(map(ord, tokens.text)))
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    run_probe = import_module("run_probe")
+    tokenizer = OffsetTokenizer()
+    extractor = ModelLensExtractor(
+        InspectingLens(),
+        tokenizer,
+        layer=14,
+        pooling="intent_last",
+        pool=fake_pool,
+        to_batch=fake_batch,
+    )
+    report = run_probe.smoke(extractor)
+    assert report["hidden_size"] == 2
+    assert report["pooling"] == "intent_last"
+    reply = '{"intent":"card_arrival","reply":"","policy_facts":[]}'
+    extractor.validate_completion_tokens(reply, [*reply, "<|im_end|>"])
+    assert "".join(extractor.token_ids("example", reply)).endswith("card_arrival")
+    with pytest.raises(ValueError, match="disagree"):
+        extractor.validate_completion_tokens(reply, [reply])

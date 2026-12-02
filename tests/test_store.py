@@ -627,6 +627,7 @@ def test_monitor_samples_keep_the_newest_per_window(make_store: MakeStore) -> No
             model="qwen3-1.7b",
             monitor="failure",
             outcome="call_error" if i == 0 else "ok",
+            epoch=None if i < 2 else 3,
         )
         for i in range(4)
     ] + [
@@ -672,6 +673,36 @@ def release_event(
         reason=f"step {minute}",
         revision=revision or minute + 1,
     )
+
+
+def test_a_committed_release_change_is_dated_when_it_is_written(
+    make_store: MakeStore,
+) -> None:
+    planned = release_event(0, "qwen3-1.7b", "deployed", "v2-good").model_copy(
+        update={"at": datetime.now(UTC) - timedelta(seconds=30)}
+    )
+
+    async def body(store: Store) -> None:
+        before = datetime.now(UTC)
+        saved = await store.commit_release_change(planned)
+        after = datetime.now(UTC)
+        # Everything but the time is the change as planned.
+        assert saved.model_copy(update={"at": planned.at}) == planned
+        assert before - timedelta(seconds=1) <= saved.at <= after + timedelta(seconds=1)
+        assert saved.at > planned.at + timedelta(seconds=20)
+        # What a restart reads is what the gateway applied.
+        assert await store.latest_release_events() == [saved]
+        assert await store.latest_release_changes() == [saved]
+        # The same change again is the saved copy, not a new row.
+        assert await store.commit_release_change(planned) == saved
+        assert len(await store.recent_release_events(10)) == 1
+        # A different change under the same revision is a conflict.
+        clash = planned.model_copy(update={"version": "v3"})
+        with pytest.raises(RevisionTaken):
+            await store.commit_release_change(clash)
+        assert await store.latest_release_events() == [saved]
+
+    run(make_store(), body)
 
 
 def test_release_events_keep_order_and_the_latest_per_model(
@@ -970,3 +1001,23 @@ def test_latest_release_changes_use_revision_and_skip_voided_deploys(
         assert await store.latest_release_changes() == [second]
 
     run(make_store(), body)
+
+
+def test_ping_answers_on_an_open_store(make_store: MakeStore) -> None:
+    async def body(store: Store) -> None:
+        await store.ping()
+
+    run(make_store(), body)
+
+
+def test_postgres_ping_raises_when_the_database_is_gone() -> None:
+    # Nothing listens on port 9, so the pool cannot hand out a connection.
+    store = PostgresStore(
+        "postgresql://u:p@127.0.0.1:9/db", connect_timeout=1, timeout=0.5
+    )
+
+    async def main() -> None:
+        with pytest.raises(Exception):  # noqa: B017, PT011
+            await store.ping()
+
+    asyncio.run(main())

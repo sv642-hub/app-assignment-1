@@ -2,7 +2,7 @@
 
 The probe reads Qwen3-1.7B activations and estimates whether the model's output is correct. Under the proposed label (see "Proposed decisions"), that means whether it classified the message's intent correctly, and reply quality would stay with the format checks and the judge. The probe has to beat the model's own token-probability confidence on the dev set (see "Probe gate" in `docs/TEAM_PLAN.md`). Until it does, it stays out of the live system.
 
-**Status: skeleton, plus a real extractor that has not been run on Qwen3-1.7B.** `src/app_assignment_1/probe.py` runs end to end on mock activations, and `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens (see below). No real model has been probed, so there are no results yet. The gateway imports neither module.
+**Status: the gate passed on 2026-11-30, offline** (see "Result"). `src/app_assignment_1/probe.py` holds the gate, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). `scripts/run_probe.py` (#181) runs the activation smoke test and a smaller gate recipe (see "Which runner"). The probe is not in the live system, the gateway imports none of these modules, and the gateway's escalation still uses token confidence.
 
 ## How it fits together
 
@@ -48,22 +48,25 @@ The gateway can already escalate a message from the small model to the large one
 
 ## Collecting the dev data
 
-The probe trains and is judged on the small model's replies to the Banking77 dev split (`data/banking77_split.csv`). For each message it needs the gold intent, whether the reply was correct, the token confidence, and the reply exactly as vLLM generated it. `scripts/run_eval.py` saves all four with `--save-completion`:
+The probe trains on the small model's replies to the `train` rows of `data/banking77_split.csv` (7,960 messages) and is judged on the `dev` rows (1,989). The two never share a message: `run_gate` refuses a prompt in both. For each message it needs the gold intent, whether the reply was correct, the token confidence, and the reply exactly as vLLM generated it. `scripts/run_eval.py` saves all four with `--save-completion`; run it once per split (shown for `dev`; use `--split train --out eval/train-small-completions.jsonl` for train):
 
 ```bash
-export VLLM_API_KEY=$(cat ~/.vllm_api_key)
+export VLLM_API_KEY="$(cat ~/.vllm_api_key)"
+uv run python scripts/run_eval.py run --target small \
+    --base-url http://GPU_PRIVATE_IP:8001 --dataset-csv data/banking77_split.csv \
+    --split train --save-completion --out eval/train-small-completions.jsonl
 uv run python scripts/run_eval.py run --target small \
     --base-url http://GPU_PRIVATE_IP:8001 --dataset-csv data/banking77_split.csv \
     --split dev --save-completion --out eval/dev-small-completions.jsonl
 ```
 
-Each item then has `completion`, the raw output, and `completion_tokens`, the text of each generated token from vLLM's logprobs. These hold reply text, so keep the files out of git: `.gitignore` skips any `*completions*.jsonl`. The earlier dev runs (for the escalation threshold) were made without this option, so the dev split has to be run again. It has not been run yet.
+Each item then has `completion`, the raw output, and `completion_tokens`, the text of each generated token from vLLM's logprobs. These hold reply text, so keep the files out of git: `.gitignore` skips any `*completions*.jsonl`. The earlier dev runs (for the escalation threshold) were made without this option. The dev split was run again with it on 2026-11-30, on the CPU instance: 1,989 messages, accuracy 0.525 (95% CI 0.503 to 0.547), no format failures and 3 failed calls. The 1,986 other replies each have a completion whose tokens join back to it exactly, plus `<|im_end|>`.
 
 ## Reading real activations with ModelLens
 
 [ModelLens](https://github.com/SebastianVillalobosAlva/ModelLens) is Sebastian's interpretability toolkit. It captures a PyTorch model's layer outputs with forward hooks, and it supports Qwen3. It also has its own linear probes (`modellens.analysis.probing`: `train_probe`, `probe_sweep`, `apply_probe`), which help with exploring, for example choosing a layer with `probe_sweep`.
 
-`src/app_assignment_1/probe_modellens.py` uses it for the real extractor, `ModelLensExtractor`. The extractor captures one Qwen3 decoder layer (`model.layers.N`) with ModelLens and pools it with the same function ModelLens's probes use: `last` keeps the final token, and `mean` averages over all tokens. It rebuilds the text the way vLLM builds it for the gateway: the gateway's system prompt (`gateway_system_prompt`, from the same labels and policy cards), the customer message, the chat template's generation prompt, and then the reply. Nothing follows the reply, so `last` lands on the reply's final token, today the closing `}` of the JSON, not on the template's closing tokens. Pass the reply exactly as the model generated it (the raw completion, including any thinking block), so the tokens match. `from_pretrained` defaults to the model revision vLLM serves. The gate itself stays here (`train_probe` and `run_gate` in `probe.py`), because ModelLens's probes report accuracy, while the gate compares AUROC against token confidence.
+`src/app_assignment_1/probe_modellens.py` uses it for the real extractor, `ModelLensExtractor`. The extractor captures one Qwen3 decoder layer (`model.layers.N`) and supports three pooling modes. `last` keeps the final token, `mean` averages over all tokens, and `intent_last` stops at the final intent-label token (used by `run_probe.py`). `read`, used by `probe_gate.py`, takes several layers and positions in one pass (see the notes below). It rebuilds the text the way vLLM builds it for the gateway: the gateway's system prompt (`gateway_system_prompt`, from the same labels and policy cards), the customer message, the chat template's generation prompt, and then the reply. Nothing follows the reply, so `last` lands on the reply's final token, today the closing `}` of the JSON, not on the template's closing tokens. Pass the reply exactly as the model generated it (the raw completion, including any thinking block), so the tokens match. `from_pretrained` defaults to the model revision vLLM serves. The gate itself stays here (`train_probe` and `run_gate` in `probe.py`), because ModelLens's probes report accuracy, while the gate compares AUROC against token confidence.
 
 ModelLens, torch and transformers are in the optional `probe` extra, pinned to one ModelLens commit. The gateway image and CI never install it. Install it on the GPU host, or on any machine with enough memory for Qwen3-1.7B:
 
@@ -81,25 +84,97 @@ features = [extractor.extract(e.prompt, e.reply) for e in train_examples]
 probe = train_probe(features, [e.correct for e in train_examples])
 ```
 
-What was checked: the unit tests use a fake lens and a ChatML-style template, the format Qwen3 uses. By hand, on a tiny randomly initialized Qwen3 (4 layers, no download) with a ChatML template, the text had system, user and assistant turns, its last token was the reply's `}`, and the `last` vector matched the hidden state that transformers itself reports for that layer. The real Qwen3 tokenizer could not be downloaded in that check. It has not been run on Qwen3-1.7B, so there are no probe results.
+CI runs the intent-token smoke assertions with a fake lens and tokenizer. The real smoke command above loads the pinned model and can run on GPU or CPU.
+
+A local CPU smoke on November 30, 2026 loaded the pinned Qwen3-1.7B embedding
+and decoder block 0. Two prompts produced distinct 2,048-dimensional vectors
+at the final intent token. The test also confirmed that changing the reply
+suffix left the causal prefix unchanged. The full gate on real vLLM captures
+ran with `scripts/probe_gate.py` (see "Result").
 
 Notes:
 
 - The vector is the raw layer output. For the last layer, that is before the final norm, so it differs from the last entry of transformers' `hidden_states`.
 - `last` pooling takes the final position, so pass one example at a time (as `extract` does), not a padded batch.
 - `mean` averages over every token the model read, and the gateway's system prompt is most of them (about 7,500 characters, against a reply of about 100). The system prompt is the same for every request, so `mean` mostly measures it. A `mean` over the reply alone needs the reply's token offsets, like the intent-label position, and is not built.
-- The prompt and the reply are tokenized separately and their IDs joined, the way vLLM saw them, so no token merges across the boundary. Re-encoding the reply text can still differ from the tokens the model actually generated. Before the gate run, compare the extractor's reply tokens with the `completion_tokens` saved by the dev run (below), on a sample of requests. The saved tokens end with `<|im_end|>`, which the extractor does not add.
+- The prompt and the reply are tokenized separately and their IDs joined, the way vLLM saw them, so no token merges across the boundary. Re-encoding the reply text can still differ from the tokens the model actually generated. `run_probe.py`'s gate verifies saved vLLM token boundaries against local tokenizer offsets through the last intent token on every included example. End-of-turn tokens are outside this prefix.
 - The template must render the same text vLLM rendered. `CHAT_TEMPLATE_KWARGS` holds the `chat_template_kwargs` the backend sends, and a test compares the two. The backend turns Qwen3's thinking off (`enable_thinking: False`), so the extractor does too.
-- The proposed primary position, the last intent-label token, is not built yet. It needs the reply's token offsets.
+- `extract_positions` reads several layers in one pass, at two positions: `last` (as above) and `label`, the last token of the intent value, the proposed primary position. It finds that token by decoding the reply's tokens one prefix at a time until the decoded text reaches the end of the value, so it needs no offset mapping. A reply with no intent value has no `label` vector.
 - Record the model revision, layer and pooling in `GateRunInfo`.
+
+## Running the gate
+
+`scripts/probe_gate.py` runs on the GPU host with the probe extra, after both completions files are there (copy them from the CPU instance over the private network; they hold reply text, so never into git). Qwen3-1.7B needs about 3.5 GiB of GPU memory, and the two vLLM servers leave under 0.5 GiB free (`compose.gpu.yml`), so stop `vllm-large` first and start it again afterwards (note both in `docs/DEPLOYMENT.md`).
+
+```bash
+uv sync --extra probe
+uv run python scripts/probe_gate.py extract eval/train-small-completions.jsonl \
+    --device cuda --out data/cache/probe/train.npz
+uv run python scripts/probe_gate.py extract eval/dev-small-completions.jsonl \
+    --device cuda --out data/cache/probe/dev.npz
+uv run python scripts/probe_gate.py gate data/cache/probe/train.npz \
+    data/cache/probe/dev.npz --out eval/probe-gate.json
+```
+
+`extract` checks that the completions file is a real small-model run with `--save-completion` on the same split file (its SHA-256), and that its system prompt is the one this checkout builds: by the run's `system_prompt_sha256`, or for older runs without it by `option_set_version`, which covers the labels but not the policy cards. Otherwise it stops and asks for the run's commit. It skips failed calls, and saves layers 4, 8, 12, 14, 16, 18, 20, 22, 24 and 27 (`--layers` to change) at both positions as float16, with each row's number, label and token confidence. The `.npz` holds no text; `data/cache/` is ignored by git. It also counts the replies whose re-encoded tokens differ from the ones vLLM generated (the token check above) and prints a warning if any do.
+
+`gate`, with the `label` position by default:
+
+1. Refuses unless the first file is the `train` split and the second `dev`, both were served as `qwen3-1.7b` (the small model in `config/backends.json`), and both have the same prompt hash and option set. vLLM reports only the served name, so the weights' revision is not checked; the result says so (`served_revision`).
+2. Drops replies without an intent value, rows with an infinite activation (a float16 overflow, counted apart as `non_finite`), later copies of a repeated prompt, and train prompts that are also in dev, and counts each.
+3. Picks the layer and the L2 penalty (0.001, 0.01, 0.1 or 1) by 5-fold stratified cross-validation AUROC on train only (`probe_fit.choose_layer`).
+4. Runs `run_gate` once on dev with that layer, fitting the probe with `probe_fit.fit_probe`: logistic regression in numpy, on standardized features, folded back to the raw vector.
+5. Runs the same gate again without the replies the model called `unknown` (see "Proposed decisions"). If that leaves too few of a class, it records why instead.
+
+The output JSON has both `GateReport`s, the cross-validation table, the counts of what was dropped, and what `extract` recorded. Only the primary report decides the gate. Token confidence is the one score the gateway uses today (the joint probability of the intent label's tokens), not the strongest of the candidates listed below; the other candidates are not saved by the dev run.
+
+## Result
+
+Run on 2026-11-30: Qwen3-1.7B at the revision vLLM serves, activations at the intent label's last token, trained on the 7,958 usable `train` replies and judged once on the 1,986 usable `dev` replies. The full output is `docs/probe_gate_2026-11-30.json` (numbers only).
+
+| | Probe AUROC (95% CI) | Token confidence AUROC | Difference (95% CI) | Passed |
+|---|---|---|---|---|
+| Primary: all replies | 0.981 (0.976 to 0.986) | 0.681 | 0.276 to 0.323 | yes |
+| Without replies the model called `unknown` (1,779 dev) | 0.976 (0.969 to 0.982) | 0.724 | 0.230 to 0.276 | yes |
+
+- **Layer:** 16 of 0 to 27, with an L2 penalty of 0.01, both chosen by cross-validation on train (AUROC 0.980). Every saved layer from 12 to 27 scored between 0.976 and 0.980, so the choice of layer barely matters past the middle of the model.
+- **Data:** the small model was right on 4,040 of the 7,958 train replies and 1,045 of the 1,986 dev replies. No reply lacked an intent value, and no prompt was repeated or shared between the sets.
+- **Tokens:** 130 train and 42 dev replies re-encode to different tokens than vLLM generated, and in every one the difference starts after the intent label. The model is causal, so the label-position activations come from exactly the tokens vLLM generated.
+
+### Controls (2026-12-01)
+
+A second GPU pass saved two more things: the activation at the last token before the reply, and four token confidence candidates computed from the model's own logits. Its primary gate is identical to the first run's. The full output is `docs/probe_gate_2026-12-01.json`. None of these controls changes the pass rule.
+
+- **What the model knew before it answered** (the `prompt` position, the text-only control): a probe on the last token before the reply, with its layer chosen the same way (layer 24), scores **0.868** (0.852 to 0.883) on dev. So much of the signal is already in how the model reads the message, before it writes a label. Reading at the label adds a lot: 0.868 becomes 0.981. A classifier on the message text alone (no model) is still not run.
+- **Per-intent accuracy prior:** scoring each reply by its predicted intent's accuracy on train gives AUROC 0.834.
+- **Within each predicted intent** (weighted by size, over the 1,533 dev replies whose predicted intent has both right and wrong replies): probe 0.955, token confidence 0.776. So the probe's lead is not just knowing which intents are usually right.
+- **Token confidence candidates**, AUROC on train: the gateway's joint label probability from vLLM 0.686, the mean over the label's tokens 0.686, the joint and the lowest from the model's logits 0.670 each, and the mean over every reply token 0.533. The gateway's score ties for the strongest, so the primary gate already compares with it, and no second gate was run.
+- **The two engines' label probabilities:** over the 1,986 dev replies, the median gap between the joint label probability from transformers and from vLLM is 0.00002, but 11% differ by more than 0.05 (95th percentile 0.15). Same weights and tokens; different numerics in bf16.
+- **Escalation curve** (dev): escalating the lowest-scored replies, the probe sends 10.5%, 21.1%, 42.1%, 62.6% and 94.7% of the wrong replies to the large model at escalation rates of 5%, 10%, 20%, 30% and 50%; token confidence sends 8.6%, 15.8%, 30.2%, 43.5% and 64.7%. About 47% of the small model's dev replies are wrong, so up to 20% the probe is at the most possible: every reply it escalates is a wrong one.
+- **Routing with Qwen3-4B** (the dev run of 2026-12-01, accuracy 0.642): on the 1,986 replies, the small model alone is right on 0.526 and the large model alone on 0.642; the best any router could do is 0.695. Escalating would fix 336 replies and break 105. Accuracy when escalating the lowest-scored replies:
+
+| Escalated | 5% | 10% | 20% | 30% | 50% |
+|---|---|---|---|---|---|
+| By the probe | 0.542 | 0.562 | 0.607 | 0.644 | 0.674 |
+| By token confidence | 0.537 | 0.550 | 0.567 | 0.581 | 0.607 |
+
+  Escalating 30% of replies by the probe matches the large model answering everything (0.644 against 0.642), and 50% beats it. This replays saved answers; it is not a live measurement, and latency and cost are not counted.
+
+The trained probe (layer 16 `label` weights and bias) is saved on the GPU host at `/media/volume/gpu-models/probe-run/data/cache/probe/probe.npz`.
+
+What this does not show: a classifier on the message text alone is not run. The labels are Banking77's, which may be wrong on up to 14% of messages (see "Proposed decisions"); no wrong cases were checked by hand. It is one model and one split. Using the probe live would need the activations from the serving path, which vLLM does not return; that is not built.
+
+## Which runner
+
+Two runners exist; use `scripts/probe_gate.py` for the gate.
+
+- **`scripts/probe_gate.py`** made the result above. It fits on every usable train reply (7,958), saves several layers and positions once (`extract`), and picks the layer and penalty by cross-validation on train. It checks the split file's SHA-256, the small target, the dataset names on both files and their option set (see `gate`).
+- **`scripts/run_probe.py`** (#181) runs the real-model smoke test (two prompts give different vectors; the reply's suffix does not change the intent-token input), which `probe_gate.py` does not. Its `gate` is a smaller, pre-registered recipe: a 385-message train sample (five per intent, seed 6700), layer 14 and `intent_last` pooling, with no layer choice. It checks the split hash, a prompt fingerprint and vLLM's token boundaries. It has not been run on real captures, and its result would not replace the one above.
 
 ## Still to build
 
-- Run `ModelLensExtractor` on Qwen3-1.7B, offline, and pool at the last intent-label token.
-- A way to collect token confidence during the same offline pass.
-- A development split and loader. Banking77 has only train and test, so this has to be carved from its training data. The frozen evaluation set stays out of probe training and the gate, and is kept for one final report. The human grades are too few to train on, and are for checking the judge.
-- A faster trainer with regularization, such as scikit-learn, to replace `train_probe`.
-- A script that runs the gate and saves the report, including the controls, routing analysis and escalation curve below.
+- A classifier on the message text alone (no model), and a hand check of a sample of the wrong cases.
+- The probe in the live path: activations from the serving path, which vLLM does not return.
 
 ## Proposed decisions
 
