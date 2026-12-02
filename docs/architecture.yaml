@@ -39,7 +39,7 @@ components:
     owner: Pavlos
     items:
       - built: Caddy, the one port; routes / and /v1
-      - todo: HTTPS on 80 and 443
+      - built: HTTPS on 80 and 443
 
   frontend:
     title: frontend
@@ -148,7 +148,7 @@ components:
       - built: "All requests kept, with settings version and route order; export"
       - built: Versioned SQL migrations at startup; no published port
       - built: Monitor windows and cooldowns reload after a restart
-      - todo: Backup and restore scripts
+      - built: Backup and restore scripts
       - built: Release history; reloaded after a restart
       - simulated: "Tests and native runs: memory store, resets on restart"
 
@@ -198,8 +198,8 @@ components:
       - simulated: "Default: routing call is a local JSON mock"
       - built: "TypeSafe client, used when APP_JEV_MODE=real: httpx, jev-1.14.0"
       - built: "B6 live check script: 300 of 300 calls answered on Jetstream2"
+      - built: Live for testers; smoke test passes
       - built: Optional 2nd call on the reply, off by default
-      - todo: First live run in the app
 
   probe:
     title: Probe (stretch, offline)
@@ -219,7 +219,7 @@ components:
       - built: pytest, ruff, mypy, frontend tests and Compose smoke on every push
       - built: Routing, Jev failure, fallback, neither backend available
       - built: Architecture diagram matches docs/architecture.yaml
-      - todo: Deploy and rollback script
+      - built: deploy.sh with automatic rollback
       - built: Prometheus reports the gateway target up
       - built: Gitleaks history scan on every push
       - built: Gateway and proxy images published to ghcr.io, then smoke-tested
@@ -250,7 +250,7 @@ components:
     title: Reports and artifacts
     owner: null
     items:
-      - todo: Pass/fail, routes, timings and version IDs saved by CI
+      - built: Pass/fail, routes, timings and version IDs saved by CI
       - todo: Evaluation reports
 
 layout:
@@ -259,7 +259,7 @@ layout:
   # Dashed hosts, solid groups and the testing band, drawn behind the boxes.
   areas:
     - {at: [22, 1345, 1956, 357], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
-    - {at: [270, 150, 1075, 1170], style: host, title: Jetstream2 CPU instance, note: "Compose runs proxy, gateway, postgres and prometheus: 4 of 6 planned services · starts at boot · host: Pavlos"}
+    - {at: [270, 150, 1075, 1170], style: host, title: Jetstream2 CPU instance, note: "Compose runs all 6 services: proxy, gateway, postgres, prometheus, grafana and a one-off setup job · starts at boot · host: Pavlos"}
     - {at: [1395, 150, 420, 640], style: host, title: Jetstream2 GPU instance, note: "A100X-20C · Pavlos"}
     - {at: [605, 190, 715, 565], style: group, title: gateway, note: "FastAPI · :8000 · monitor state in memory, saved to Postgres · owner: Verness"}
     - {at: [605, 800, 715, 285], style: group, title: monitor, note: "Runs inside the gateway for now · owner: Sebastian"}
