@@ -20,6 +20,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 - Start-at-boot systemd units for the CPU and GPU instances (#113).
 
 ### Changed
+- `get_physical_card` description now matches its PIN-retrieval dev examples. On the dev split, recall rose from 0/21 to 13/21 on Qwen3-4B and from 0/21 to 1/21 on Qwen3-1.7B. The option-set version changes from `labels-56bbb4503e71` to `labels-9d8ce218d535` (#174).
 - Dev tools moved from an optional extra to a `dev` dependency group:
   install with `uv sync --frozen`.
 
