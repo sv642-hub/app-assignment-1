@@ -9,6 +9,9 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 
 ### Added
 - Chaos mode screen and run API (`/v1/faults/runs`): start a simulated fault for a set time and read detection, intervention and recovery times, failed replies and false interventions (#85).
+- Thumbs up and down on each reply: `POST /v1/requests/{id}/feedback` and two buttons in the chat. Only the rating is kept, never any text (#41).
+- A reply to a message with a second question now asks the customer to send that one separately (#38).
+- CI saves the smoke and end-to-end results (pass or fail per check, route, model, timings, settings and prompt version IDs) as the `smoke-e2e-results` artifact, and the published image digests as `published-image-results`. `smoke_compose.py` takes an optional results file and `e2e_check.py` a `--results-json` option.
 - `measure_recovery.py`: chaos scenarios F1–F5 (Postgres, restart, Prometheus, Jev down, Jev slow) and G1–G3 (slow, hung, bad-prompt model); F1–F3 need `--docker`.
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - `scripts/probe_gate.py`: reads Qwen3-1.7B activations at the intent label and the reply's end, picks the layer on train by cross-validation, and runs the probe gate on dev. The first real run passed on 2026-11-30 (probe AUROC 0.981 against 0.681 for token confidence; docs/PROBE.md, Result).
