@@ -46,7 +46,7 @@ components:
     owner: "Verness: Deployments, Jev · Jackson: Chaos mode"
     items:
       - built: React (Vite) build served by Caddy
-      - built: Chat (the Playground)
+      - built: Chat with thumbs up/down
       - built: "Health: per-model window, Jev summary, interventions, recent requests, usage, chaos walkthrough"
       - built: "Jev screen: mode, breaker, usage, intent agreement"
       - built: Deployments screen
@@ -56,7 +56,7 @@ components:
     title: API routes
     owner: Verness
     items:
-      - built: "POST /v1/chat, GET /v1/requests/{id}, GET /v1/health (recent requests, usage), /docs"
+      - built: "POST /v1/chat, /v1/requests/{id} and its /feedback, GET /v1/health, /docs"
       - built: GET /metrics, internal (not via Caddy)
       - built: Operator token; disable or enable a model; deploy or roll back a release
 
@@ -83,7 +83,7 @@ components:
       - built: "Fallback; 6 s a call, 45 s total"
       - built: vLLM client with error codes
       - simulated: "Default: mocks"
-      - todo: First live run in the app
+      - built: Live runs on real Qwen (Dec 2)
 
   format_validation:
     title: Format validation
@@ -226,14 +226,15 @@ components:
       - built: Mocked probe smoke test
 
   chaos:
-    title: Chaos scenarios (about 20)
+    title: Chaos scenarios (33)
     owner: "Pavlos · Jackson: screen"
     items:
       - built: "Three faults by hand: outage, bad format, label swap"
       - built: "Demo script (docs/CHAOS_DEMO.md); tester walkthrough"
       - built: "Scenarios A-E (20), measured on a local stack (mocks)"
       - built: Run API and timed runs (mocks)
-      - todo: "F-G (H done on real models)"
+      - built: "F and G (8) in measure_recovery.py; run in tests only, not on a stack yet"
+      - built: "H1-H4 on the real models (Dec 2)"
 
   evaluation:
     title: Offline evaluation harness
@@ -242,6 +243,7 @@ components:
       - built: Runner over the official test set or any CSV
       - built: Small, large, gateway, oracle, escalation sweep
       - built: Real-model test and dev results (Nov 29)
+      - built: "Dev split via gateway, real models (Dec 2)"
       - todo: Fresh set, 300 messages; split not agreed
       - built: Banking77 dev split (seeded, 20% per intent)
       - built: "Jev route-order run (Nov 29): small effect"
@@ -287,8 +289,8 @@ layout:
     jev_api: [1420, 840, 370, 230]
     probe: [1420, 1080, 370, 230]
     ci: [45, 1395, 465, 292]
-    chaos: [530, 1395, 465, 200]
-    evaluation: [1015, 1395, 460, 210]
+    chaos: [530, 1395, 465, 225]
+    evaluation: [1015, 1395, 460, 250]
     reports: [1495, 1395, 455, 200]
 
   notes:

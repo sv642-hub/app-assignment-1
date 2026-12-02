@@ -10,57 +10,43 @@
 #
 # Review and check values are for each PR's current head commit.
 
-as_of: "2026-11-30"
+as_of: "2026-12-02"
 title: "Smart AI Gateway: architecture with open pull requests"
-subtitle: "Snapshot 2026-11-30. Solid boxes are on main (docs/architecture.yaml). Pink marks are in open PRs and are not merged."
+subtitle: "Snapshot 2026-12-02. Solid boxes are on main (docs/architecture.yaml). Pink marks are in open PRs and are not merged."
 
 # items: component name in docs/architecture.yaml -> lines to add.
 # kind "open": in an open PR. kind "off": open PR, behind a flag that is off.
 items:
   browser:
     - {kind: open, pr: 118, text: "User brief for real Jev and Qwen (draft)"}
-  proxy:
-    - {kind: open, pr: 154, text: "HTTPS on 80 and 443 from SITE_ADDRESS (compose.https.yml)"}
   frontend:
-    - {kind: open, pr: 120, text: "Chaos mode screen: draft spec only"}
+    - {kind: open, pr: 183, text: "Chaos mode screen spec (docs only)"}
+    - {kind: open, pr: 84, text: "Canary shown on Health"}
   api_routes:
-    - {kind: open, pr: 154, text: "GET /v1/ready: database and at least one model"}
     - {kind: open, pr: 84, text: "GET and PUT /v1/release"}
+    - {kind: open, pr: 190, text: "Escalation signal setting, with a probe option"}
   canary_splitter:
-    - {kind: open, pr: 84, text: "Config versions: v1, and v2-chaos as a bad-release demo"}
-    - {kind: open, pr: 84, text: "Release state and per-request traffic split"}
+    - {kind: open, pr: 84, text: "Config versions and per-request traffic split"}
+    - {kind: open, pr: 84, text: "Release state saved in Postgres (migration 012)"}
   backend_client:
-    - {kind: open, pr: 159, text: "Boot unit keeps real Qwen across a reboot"}
-  jev_intent:
-    - {kind: open, pr: 165, text: "Reply-check order-swap test"}
+    - {kind: "off", pr: 187, text: "Probe scoring from vLLM activations"}
   prometheus:
-    - {kind: open, pr: 175, text: "Opt-in vLLM targets on the GPU host, 2-minute failed-scrape warning (draft)"}
+    - {kind: open, pr: 175, text: "Opt-in vLLM targets on the GPU host, failed-scrape warning (draft)"}
+    - {kind: open, pr: 190, text: "Escalation signal metrics"}
   postgres:
-    - {kind: open, pr: 154, text: "Backup and restore scripts (pg_dump)"}
-    - {kind: open, pr: 84, text: "Canary release columns (migration 009)"}
-    - {kind: open, pr: 139, text: "Deploys dated by the store's write (migration 009)"}
-  configuration:
-    - {kind: open, pr: 174, text: "Clearer get_physical_card label description (draft)"}
-  ci:
-    - {kind: open, pr: 154, text: "deploy.sh: GHCR images, readiness and e2e checks, rollback on failure"}
+    - {kind: open, pr: 84, text: "Canary release columns (migration 012)"}
+  probe:
+    - {kind: "off", pr: 187, text: "Probe as Jev's fallback and support, runtime escalation switch"}
+    - {kind: "off", pr: 190, text: "Probe as an escalation signal setting"}
   evaluation:
-    - {kind: open, pr: 166, text: "Route-order results saved in results/"}
-    - {kind: open, pr: 165, text: "Reply-check order test and reply generator"}
     - {kind: open, pr: 86, text: "Position-bias proposal, docs (draft)"}
-  reports:
-    - {kind: open, pr: 153, text: "Runbook, postmortem, SLO, security notes, discussion.pdf"}
 
 # Every open PR, for the table under the diagram.
 prs:
-  - {pr: 84, title: "Canary splitter: versions, release state, traffic split", author: Jackson, checks: passing, review: none yet, merge: conflicts}
+  - {pr: 84, title: "Canary splitter: versions, release state, traffic split", author: Jackson, checks: passing, review: changes requested, merge: conflicts}
   - {pr: 86, title: "Jev position-bias proposal (draft)", author: Verness, checks: passing, review: commented, merge: clean}
   - {pr: 118, title: "User brief for real Jev and Qwen (draft)", author: Verness, checks: passing, review: commented, merge: clean}
-  - {pr: 120, title: "Chaos screen draft spec", author: outside contributor, checks: passing, review: changes requested, merge: clean}
-  - {pr: 139, title: "Date a deploy by the store's write", author: Sebastian, checks: passing, review: none yet, merge: conflicts}
-  - {pr: 153, title: "Runbook, postmortem, SLO, security, discussion.pdf", author: Sebastian, checks: passing, review: none yet, merge: conflicts}
-  - {pr: 154, title: "HTTPS, /v1/ready, deploy, backup and restore", author: Sebastian, checks: passing, review: none yet, merge: conflicts}
-  - {pr: 159, title: "Keep real Qwen on the CPU stack across a reboot", author: Pavlos, checks: passing, review: changes requested, merge: clean}
-  - {pr: 165, title: "Order-swap bias test for the Jev reply check", author: Sebastian, checks: passing, review: none yet, merge: conflicts}
-  - {pr: 166, title: "Commit the Jev route-order results in results/", author: Sebastian, checks: passing, review: none yet, merge: clean}
-  - {pr: 174, title: "Describe the PIN retrieval intent (draft)", author: Verness, checks: passing, review: approved, merge: clean}
-  - {pr: 175, title: "Scrape private vLLM metrics in Prometheus (draft)", author: Verness, checks: passing, review: none yet, merge: conflicts}
+  - {pr: 175, title: "Scrape private vLLM metrics in Prometheus (draft)", author: Verness, checks: passing, review: commented, merge: conflicts}
+  - {pr: 183, title: "Chaos mode screen spec", author: Sebastian, checks: passing, review: changes requested, merge: clean}
+  - {pr: 187, title: "Probe as Jev's fallback, runtime escalation switch", author: Jackson, checks: passing, review: changes requested, merge: conflicts}
+  - {pr: 190, title: "Escalation signal setting with probe option", author: Verness, checks: passing, review: none yet, merge: conflicts}
