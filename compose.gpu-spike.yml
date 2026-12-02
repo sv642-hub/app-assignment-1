@@ -26,7 +26,8 @@
 #
 # Layer IDs 15, 16 and 17: the docs do not say whether they count from 0, so
 # the spike saves all three and compare matches them with transformers'
-# model.layers.16 (the probe's layer).
+# model.layers.16 (the probe's layer). Measured 2026-12-01: ID 17 is
+# model.layers.16 (cosine 0.9998), so a live setup needs only [17].
 
 services:
   vllm-small-spike:
