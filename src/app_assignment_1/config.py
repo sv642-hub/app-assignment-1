@@ -144,6 +144,17 @@ class Settings(BaseSettings):
     # own threshold because its scores are not on the token-confidence scale.
     escalation_signal: EscalationSignal | None = None
     escalation_probe_threshold: float = Field(default=0.5, ge=0, le=1)
+    # The probe's weights (scripts/probe_live_fit.py export) and the vLLM
+    # pooling server that returns the activations (compose.gpu-probe.yml), on
+    # the GPU host's private IP, with the same key as the other vLLM servers.
+    # Set the URL and the real gateway installs the probe scorer, so the
+    # escalation signal can be `probe`. When APP_ESCALATION_PROBE_THRESHOLD is
+    # left unset, the weights file's threshold is used.
+    probe_weights_path: Path = Path("config/probe.json")
+    probe_base_url: AnyHttpUrl | None = None
+    probe_served_model: str = Field(default="qwen3-1.7b-probe", min_length=1)
+    # Longest wait for one probe score; the request's own limit also applies.
+    probe_timeout_seconds: float = Field(default=1.0, gt=0, le=10)
     request_deadline_seconds: float = Field(default=45, gt=0, le=600)
     alternate_reserve_seconds: float = Field(default=15, gt=0, le=600)
     # Longest one call to a model may take while the other model could still
@@ -301,6 +312,10 @@ class Settings(BaseSettings):
                 "control characters inside it"
             )
         self.vllm_api_key = SecretStr(value)
+        if self.escalation_signal == "probe" and self.probe_base_url is None:
+            raise ValueError(
+                "the probe signal with provider_mode 'real' needs APP_PROBE_BASE_URL"
+            )
         return self
 
 

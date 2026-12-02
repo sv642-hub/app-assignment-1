@@ -206,11 +206,11 @@ components:
     owner: Jackson
     style: stretch
     items:
-      - built: Offline gate CLI
       - built: "Escalation to 4B on token confidence, off by default; signal is a run-time setting"
       - built: Intent-token ModelLens extractor
-      - built: Gate run on real activations; passed offline
-      - todo: Probe in the live path (#185)
+      - built: "Offline gate passed: AUROC 0.981 vs 0.681"
+      - built: "Probe as an escalation signal (off by default)"
+      - todo: "Scoring server on the GPU (not yet run)"
 
   ci:
     title: CI smoke tests (GitHub Actions)

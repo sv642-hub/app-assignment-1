@@ -213,8 +213,12 @@ class VLLMBackend:
         retry_base_seconds: float = 0.25,
         retry_max_seconds: float = 2.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        return_token_ids: bool = False,
     ) -> None:
-        """Keep the HTTP client, model name, prompt and retry settings."""
+        """Keep the HTTP client, model name, prompt and retry settings.
+        `return_token_ids` asks vLLM for the prompt's and the reply's token
+        IDs, which the live probe needs (probe_live.py)."""
+        self.return_token_ids = return_token_ids
         self.retry_attempts = retry_attempts
         self.retry_base_seconds = retry_base_seconds
         self.retry_max_seconds = retry_max_seconds
@@ -284,7 +288,8 @@ class VLLMBackend:
                             "schema": self.reply_schema,
                         },
                     },
-                },
+                }
+                | ({"return_token_ids": True} if self.return_token_ids else {}),
             )
             response.raise_for_status()
         except httpx.TimeoutException:
@@ -329,7 +334,18 @@ class VLLMBackend:
             completion_tokens=_count(usage, "completion_tokens"),
             raw_completion=content,
             completion_token_texts=_token_texts(tokens),
+            prompt_token_ids=_ids(response.json().get("prompt_token_ids")),
+            completion_token_ids=_ids(choice.get("token_ids")),
         )
+
+
+def _ids(value: Any) -> list[int] | None:
+    """A list of token IDs from vLLM, or None if absent or odd."""
+    if not isinstance(value, list) or not all(
+        isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in value
+    ):
+        return None
+    return value
 
 
 def _token_texts(tokens: Any) -> list[str] | None:

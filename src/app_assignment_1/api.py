@@ -27,8 +27,9 @@ from app_assignment_1.jev import TypeSafeJevRouter, create_jev_http_client
 from app_assignment_1.labels import load_labels
 from app_assignment_1.logs import annotate, configure_logging
 from app_assignment_1.middleware import RequestContextMiddleware
+from app_assignment_1.probe_live import VLLMProbeScorer
 from app_assignment_1.ratelimit import RateLimiter
-from app_assignment_1.real_backends import open_vllm_backends
+from app_assignment_1.real_backends import open_probe_scorer, open_vllm_backends
 from app_assignment_1.releases import AlreadyServing, NoRollbackTarget, UnknownVersion
 from app_assignment_1.router import MockJevRouter, Router
 from app_assignment_1.schemas import (
@@ -163,6 +164,17 @@ def create_app(
                 else None
             )
             gateway = Gateway(configured, chosen, backends, store=opened)
+            # The probe signal: the real scorer when its scoring server is
+            # configured, else none (the operator route then answers 409).
+            scorer: VLLMProbeScorer | None
+            if configured.provider_mode == "real":
+                scorer = await open_probe_scorer(configured, stack)
+            else:
+                scorer = None
+            if scorer is not None:
+                gateway.install_probe_scorer(scorer)
+                if "escalation_probe_threshold" not in configured.model_fields_set:
+                    gateway.escalation_probe_threshold = scorer.threshold
             await opened.open()
             await gateway.restore_releases()
             await gateway.restore()

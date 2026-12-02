@@ -558,11 +558,18 @@ class Gateway:
             return None, threshold, None, True
         remaining = self.request_deadline - (perf_counter() - start)
         limit = max(0.0, min(self.attempt_timeout, remaining))
+        probe_start = perf_counter()
         try:
             value = await asyncio.wait_for(scorer.score(message, generated), limit)
         except Exception as exc:  # a broken probe must not fail the request
             logger.warning("Probe scorer failed: {}", type(exc).__name__)
+            self.metrics.probe_latency.labels(
+                "timeout" if isinstance(exc, TimeoutError) else "error"
+            ).observe(perf_counter() - probe_start)
             return None, threshold, None, True
+        self.metrics.probe_latency.labels(
+            "ok" if value is not None else "no_input"
+        ).observe(perf_counter() - probe_start)
         if value is None or not 0 <= value <= 1:
             return None, threshold, None, value is not None
         return value, threshold, "probe", False
