@@ -115,7 +115,7 @@ components:
       - built: Format and failed-call rate
       - built: "Jev agreement: mock-mock, real-real"
       - built: Dev baseline tool and threshold
-      - todo: Measure baseline on live dev data
+      - built: "Baseline measured on live dev data: 0.38"
 
   controller:
     title: Controller
@@ -209,9 +209,8 @@ components:
       - built: Offline gate CLI
       - built: "Escalation to 4B on token confidence, off by default"
       - built: Intent-token ModelLens extractor
-      - built: Real Qwen layer-0 smoke
-      - todo: Layer-14 dev activations
-      - todo: Gate run a week after the GPU host and dev split
+      - built: Gate run on real activations; passed offline
+      - todo: Probe in the live path (#185)
 
   ci:
     title: CI smoke tests (GitHub Actions)
@@ -234,7 +233,7 @@ components:
       - built: "Demo script (docs/CHAOS_DEMO.md); tester walkthrough"
       - built: "Scenarios A-E (20), measured on a local stack (mocks)"
       - built: Run API and timed runs (mocks)
-      - todo: "F-H: parts around the models, new hooks, real models"
+      - todo: "F-G (H done on real models)"
 
   evaluation:
     title: Offline evaluation harness

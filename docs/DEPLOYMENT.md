@@ -10,14 +10,14 @@ The stack testers use.
 
 | | |
 | --- | --- |
-| Checkout | `~/app-assignment-1`, on `main` at `e8646cd`. The running images were built from it on 2026-11-29 |
+| Checkout | `~/app-assignment-1`, on `main` at `8f486d8`. The running images were built from it on 2026-12-02 |
 | Compose project | `app-assignment-1`, as in the README. Use `docker compose -p app-assignment-1 ...` |
 | Services | `gateway`, `postgres`, `proxy`, `prometheus`, `grafana` (at `/grafana` through the proxy), and `grafana-db-setup`, which runs once at each start and exits. Only the proxy publishes a port, 8080 |
-| Settings | `env/.env`: `APP_ENVIRONMENT=production`, `APP_DATABASE_URL`, `APP_JEV_MODE`, `APP_JEV_API_KEY`, `APP_PROVIDER_MODE`, `APP_VLLM_SMALL_BASE_URL` and `APP_VLLM_LARGE_BASE_URL`. `env/postgres.env`: `POSTGRES_PASSWORD`. `env/grafana.env`: `GRAFANA_DB_PASSWORD`, for the read-only `grafana_ro` role. All three are mode 600 and ignored by Git. `env/compose.defaults.env` still supplies the non-secret defaults |
-| Modes | `/v1/health` reports Jev **real** (TypeSafe, one paid call per chat message) and Qwen **mock**. Jev's route answer picks the model; its intent answer goes unused, because the semantic monitor compares only like with like. Testers stay on real Jev (Sebastian, #136) |
+| Settings | `env/.env`: `APP_ENVIRONMENT=production`, `APP_DATABASE_URL`, `APP_JEV_MODE`, `APP_JEV_API_KEY`, `APP_PROVIDER_MODE`, `APP_VLLM_SMALL_BASE_URL` and `APP_VLLM_LARGE_BASE_URL`. `env/postgres.env`: `POSTGRES_PASSWORD`. `env/grafana.env`: `GRAFANA_DB_PASSWORD`, for the read-only `grafana_ro` role. `env/deploy.env`: `COMPOSE_PROJECT_NAME=app-assignment-1` and `COMPOSE_EXTRA_FILES=compose.real.yml`. All four are mode 600 and ignored by Git. `env/compose.defaults.env` still supplies the non-secret defaults |
+| Modes | Since 2026-12-02, `/v1/health` reports Jev **real** (TypeSafe, one paid call per chat message) and Qwen **real** (vLLM on the GPU host). While the GPU host is down, every chat answers 503 and `/v1/ready` answers 503. Testers stay on real Jev (Sebastian, #136) |
 | Not set yet | `APP_OPERATOR_TOKEN`, so the operator routes answer 403. `APP_VLLM_API_KEY` is not in `env/.env`, as the README requires: `compose.real.yml` passes it in from `~/.vllm_api_key` |
-| Start at boot | `smart-gateway-cpu.service` (`deploy/autostart/`), installed 2026-11-27 with `PROJECT_NAME=app-assignment-1`: `up --wait --wait-timeout 300 --no-build --pull never`, 3 tries. It starts the images of the last build with the files in the checkout, so a pull needs a rebuild (see the next changes). It starts mock Qwen. The installed unit is a copy, so it stays this version although #154 changed the unit on `main` to run `deploy/start.sh`; reinstall it when the stack moves to `deploy/deploy.sh` (see the next changes) |
-| Backups | `~/backups/` (mode 700): a `pg_dump -Fc` of the gateway database, taken before each update, mode 600. The latest is from 2026-11-29, before the update to `e8646cd` |
+| Start at boot | `smart-gateway-cpu.service` (`deploy/autostart/`), reinstalled from `main` on 2026-12-02 with `PROJECT_NAME=app-assignment-1`. It runs `deploy/start.sh start`, which reads `env/deploy.env`, adds `compose.real.yml` and reads the vLLM key from `~/.vllm_api_key`, so a reboot keeps real Qwen. No build, no pull, 3 tries. A pull still needs a rebuild (see the next changes) |
+| Backups | `~/backups/` (mode 700): a `pg_dump -Fc` of the gateway database, taken before each update, mode 600. The latest is `gateway-20261202T074218Z-pre-real-qwen.dump`, from `deploy/backup.sh` before the switch to real Qwen. `BACKUP_REMOTE` is not set, so it is only on this instance |
 | Other stacks | `guacamole` is Jetstream2's web desktop. Leave it alone |
 
 Separate clones for branch work, so the deployed checkout stays on `main`:
@@ -39,16 +39,41 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 | Servers | `vllm-small` (Qwen3-1.7B) on 8001 and `vllm-large` (Qwen3-4B) on 8002, bound to the private IP only |
 | Settings | `env/gpu.env`: `VLLM_BIND_IP`, `MODEL_CACHE_DIR`, `VLLM_API_KEY`, and `HF_HUB_OFFLINE=1`, so starts never contact Hugging Face. Ignored by Git |
 | Model weights | The attached volume at `/media/volume/gpu-models` (`MODEL_CACHE_DIR`) |
+| Probe run | `/media/volume/gpu-models/probe-run`, a separate checkout for `scripts/probe_gate.py` (docs/PROBE.md), with its uv cache and Python beside it on the volume (the root disk has about 10 GB free). `uv` 0.13.0 is in `~/.local/bin`. The completions files there hold reply text, mode 600, ignored by Git |
 | Start at boot | `smart-gateway-gpu.service`, the version from `b9a93b7`. It checks the bind IP, both pinned models in full and the GPU, then starts `vllm-small`, then `vllm-large`, with no build or pull. About 3 minutes |
 
 ## Change log
 
 Newest first. Times are UTC.
 
+### 2026-12-02
+
+- **CPU: testers switched to real Qwen** (Verness's go, #172). At 07:42 UTC:
+  - **Before:** `deploy/backup.sh --label pre-real-qwen`. The database held 330 requests.
+  - **The update:** `git pull --ff-only` from `e8646cd` to `8f486d8`, a new `env/deploy.env` with `COMPOSE_EXTRA_FILES=compose.real.yml`, then `up -d --build --wait` with `compose.real.yml` and the key from `~/.vllm_api_key` in the shell only. Migration 009 ran.
+  - **Boot unit:** reinstalled from `main` with the README's steps. `systemctl restart` took 35 s and the stack came back with real Qwen.
+  - **Checks:** `grafana-db-setup` exited 0; 330 requests still there. `/v1/ready` answers 200 with both models `ok`; `/v1/health` reports Jev real, Qwen real. `scripts/smoke_compose.py` passes ("Jev real, Qwen real"). `scripts/e2e_check.py` gives 54 passed, 0 failed, median 500 ms over 7 replies. From outside, the app and `/v1/health` answer 200, and `/metrics` gives the React app. That is 10 paid TypeSafe calls.
+- **GPU: one more SSH key on `exouser`** (`claude-team3`, the public half of the team3 key), added by Verness through the Exosphere web shell for the chaos runs. Remove the line ending in `claude-team3` from `~/.ssh/authorized_keys` to revoke it.
+- **GPU: chaos H1, H2 and H4 from 07:53 to 08:07 UTC** (docs/CHAOS_SCENARIOS.md). `vllm-small` was down from 07:53 to about 08:05: started alone, it failed vLLM's memory check and restarted 14 times, until `systemctl restart smart-gateway-gpu` brought both back in order at 08:06:32. Then `vllm-large` was restarted alone and was healthy in 43 s. Both servers healthy at the end. Testers on real Qwen would have been answered by the large model during the first part and got 503s for about 95 s during the unit restart; the testers' database shows no tester traffic in that period.
+- **CPU: a second stack, `live-dev`, for live runs.** A clone at `~/live-dev` on `main` at `8f486d8`, Compose project `live-dev`, real Jev and real Qwen. Its proxy listens on `127.0.0.1:8180` only (an untracked `dev-ports.yml` override), so it publishes nothing outside the instance. `env/.env` there holds the Jev key and vLLM URLs copied from the testers' file, a generated operator token and `APP_RATE_LIMIT_PER_MINUTE=0`; `env/deploy.env` names `compose.real.yml`. The testers' stack was not touched.
+- **CPU: a copy of the boot unit, `smart-gateway-live-dev.service`,** installed from `main` for the `live-dev` stack and **not enabled**, so it never starts at boot. `systemctl restart` of it took 35 s and the stack came back with real Qwen, which shows `deploy/start.sh` keeps real Qwen. Remove it with `sudo rm /etc/systemd/system/smart-gateway-live-dev.service && sudo systemctl daemon-reload`.
+- **CPU: live runs on `live-dev`.** The end-to-end check (docs/E2E_CHECK.md), the dev split through the gateway (README, Results on the real models), the semantic baseline (docs/MONITORING.md) and chaos H3 (docs/CHAOS_SCENARIOS.md). About 2,010 TypeSafe calls in all. The run files are in `~/live-dev/eval/`, with no message text.
+
+### 2026-12-01
+
+- **GPU: #185 spike, `vllm-large` stopped from 23:48 to 00:35 (2026-12-02)**, agreed with Pavlos beforehand. A second Qwen3-1.7B with hidden-state extraction ran as its own Compose project, `probe-spike` (`compose.gpu-spike.yml`, loopback port 8003, as `exouser`), from 23:50 to 00:33, then was removed. `vllm-small` stayed up throughout. Two runs failed first, from a memory leak in the spike script (fixed in #186): the second reached 51 GB of the host's 58 GB before it was stopped at 00:25. Both vLLM servers stayed healthy. `/dev/shm/probe-spike` was emptied and removed. The probe checkout is on `spike/vllm-hidden-states`.
+- **Both: shelved overnight, unshelved at about 14:00.** The GPU host's private IP did not change. A large-model run started before the unshelve finished failed its first 152 calls; it was stopped and run again.
+- **GPU: `vllm-large` stopped from 14:08 to 14:23** for the probe's second pass, as on 2026-11-30, then healthy within a minute. The probe checkout on the volume is on `feat/probe-controls`; the first pass's files moved to `data/cache/probe/v1/`.
+- **CPU: a Qwen3-4B dev run** (`run_eval.py --target large`) in `~/eval-runner/eval/dev-large.jsonl`, for the probe's routing analysis.
+
 ### 2026-11-30
 
 - **CPU: deploy rehearsal on a separate mock stack** (#154; results in `docs/RUNBOOK_DEPLOY.md`, Rehearsal results). The images came from a loopback registry, since GHCR images do not exist until #155. The reboot in the test took the testers' stack down for about 46 s; all 326 requests were still there afterwards.
 - **CPU: two new backups in `~/backups/`** from the rehearsal (a manual one and the pre-restore safety backup). The testers' stack still serves on port 8080; `SITE_ADDRESS` is not set there.
+- **GPU: `vllm-large` stopped from 20:38 to 20:54** for the linear probe, which needs about 3.5 GiB of GPU memory for Qwen3-1.7B outside vLLM. Stopped and started with `docker stop` and `docker start` on the same container, and healthy again within a minute. `vllm-small` stayed up. The CPU stack serves mock Qwen, so testers saw no change.
+- **GPU: probe checkout and `uv` added** (see the table). The deployed `~/app-assignment-1` was not touched.
+- **Both: one more SSH key on `exouser`** (`jmchowes-wsl-jetstream`), for Jackson's probe runs. The GPU host is reached through the CPU instance. Remove that line from `~/.ssh/authorized_keys` to revoke it. It stays until the probe spike and the #185 work are finished, at the latest after the presentation on 2026-12-03; then it can be removed.
+- **CPU: `~/eval-runner` moved to `main`**, from a single-branch clone of `feat/eval-runner`, for the dev and train completions runs (`run_eval.py --save-completion`). Their files are in `~/eval-runner/eval/`, ignored by Git.
 
 ### 2026-11-29
 
@@ -120,5 +145,5 @@ Newest first. Times are UTC.
 - **Keep `umask 077` to the backup command only.** Run it in a subshell, for example `(umask 077; docker compose -p app-assignment-1 exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$F")`. In the same shell as `git pull`, it makes the pulled files unreadable to the gateway image (2026-11-29).
 - **After each update:** run `python3 scripts/smoke_compose.py http://localhost:8080` on the instance. With real Jev it costs three TypeSafe calls.
 - **GPU: move the checkout to `main`.** The unit there is already the new version; only `git checkout main && git pull` is left.
-- **Real models on the deployment:** main can call vLLM (#117). Both `APP_VLLM_*_BASE_URL` are already in `env/.env`; the key is never written there. Since #154 (merged 2026-12-01), switch with `deploy/deploy.sh` and `COMPOSE_EXTRA_FILES=compose.real.yml` in `env/deploy.env`. The boot unit's `deploy/start.sh` then adds the same file and reads the key from `VLLM_KEY_FILE` (default `~/.vllm_api_key`), so a reboot keeps real Qwen. The unit installed here is still the older one (see Start at boot), so reinstall it in the same sitting (README, "Start at boot"), or a reboot brings back mock Qwen. Pavlos does this, because he holds the key, once the team agrees testers should get the real models (#172). `USER_BRIEF.md` already covers both modes (#137). With #161's reply schema, neither model had a format failure on the test set (README, "Results on the real models"). Two things then depend on the GPU host. While it is down, every chat answers 503. And `/v1/ready` needs a model, so while the GPU is shelved a deploy rolls back and a restore puts its safety backup back; don't deploy or restore then.
+- **Real models on the deployment:** done on 2026-12-02 (see the change log). To go back to mock Qwen, remove `COMPOSE_EXTRA_FILES` from `env/deploy.env` and run `deploy/start.sh start`. While the GPU is shelved, `/v1/ready` fails, so a `deploy/deploy.sh` rolls back and a restore puts its safety backup back; don't deploy or restore then.
 - **The operator token:** if operators need the routes on the deployment, set a long random `APP_OPERATOR_TOKEN` in `env/.env`. Never use the demo token; the gateway refuses it in production.

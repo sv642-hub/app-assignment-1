@@ -1,6 +1,6 @@
 """Measure how fast the gateway notices a fault and recovers, on a running stack.
 
-Runs the scenarios in groups A to E of docs/CHAOS_SCENARIOS.md. For each run of
+Runs the scenarios in groups A to G of docs/CHAOS_SCENARIOS.md. For each run of
 a scenario, the script:
 0. starts from clean monitor windows: it waits out any cooldown, then
    disables and enables each model through the operator routes, which clears
@@ -21,7 +21,13 @@ Scenarios (see `CATALOG`; the doc has what each one expects):
 - C1-C5 partial faults at 10-70%, where the 50% threshold matters;
 - D1-D4 both models faulted, and the last usable model;
 - E1 the fault returns after recovery, E2 the fault cleared during the
-  cooldown, E3 flapping, E4 a fault with no traffic to the faulted model.
+  cooldown, E3 flapping, E4 a fault with no traffic to the faulted model;
+- F1-F3 the parts around the models (Postgres stopped, a gateway restart
+  during a disable, Prometheus stopped) and F4-F5 Jev down and slow, through
+  /v1/faults/jev. F1-F3 stop and restart containers, so they run only with
+  `--docker`, on a stack this script's host controls (`--compose-file` names
+  the Compose files);
+- G1-G3 the model faults the mock hooks added: slow, hung, bad prompt.
 `outage`, `bad_format` and `label_swap` still name B1, B2 and B3. label_swap
 (B3) needs semantic actions on and a baseline, so it is skipped otherwise.
 
@@ -43,7 +49,9 @@ env/.env (APP_OPERATOR_TOKEN) and, for label_swap, compose.measure.yml:
     APP_OPERATOR_TOKEN=... python3 scripts/measure_recovery.py --group C --runs 10
 
 With no --scenario or --group it runs B1-B3, as before. A1 takes 10 minutes,
-E3 5 minutes and E4 2 minutes per run, on top of the cooldowns.
+E3 5 minutes and E4 2 minutes per run, on top of the cooldowns. F4 and F5 wait
+out the Jev breaker's cooldown (30 s by default), and G2 about 20 s of
+timeouts, before the disable.
 
 It changes the running gateway's models, so it refuses any host but localhost
 unless --allow-remote is given. Never run it on the deployment testers use.
@@ -58,6 +66,7 @@ import json
 import os
 import signal
 import statistics
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -69,6 +78,8 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 SMALL, LARGE = "qwen3-1.7b", "qwen3-4b"
+# The controller's reason for a semantic disable (monitor.SEMANTIC_REASON).
+SEMANTIC_REASON = "intent differs from Jev's"
 # Message, the route it belongs to, and the intent a healthy model answers.
 Message = tuple[str, str, str]
 STANDARD: Message = ("My card has not arrived", "standard", "card_arrival")
@@ -87,8 +98,30 @@ class Fault:
     """One fault to inject: the model, the kind and the share of calls hit."""
 
     model: str
-    kind: str  # a FaultKind: outage, bad_format, label_swap
+    # A FaultKind: outage, bad_format, label_swap, hang, slow, bad_prompt.
+    kind: str
     rate: float = 1.0
+    # How long `slow` holds each call it hits.
+    seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class JevFault:
+    """One fault on the mock Jev router (`/v1/faults/jev`): outage or slow."""
+
+    kind: str
+    rate: float = 1.0
+    seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class Infra:
+    """A Docker action on a Compose service, for the faults the gateway has no
+    hook for: `stop` (and `start` when the fault ends) or `restart` (once,
+    after the disable)."""
+
+    action: str
+    service: str
 
 
 @dataclass(frozen=True)
@@ -101,6 +134,9 @@ class Scenario:
     - no_disable: no model is disabled;
     - kept_last: the controller logs kept_last_backend, because the other
       model is not usable;
+    - breaker: Jev is faulted, the breaker opens, the rule router answers, no
+      customer gets a 503 and no Qwen model is disabled; Jev serves again
+      once the faults clear;
     - measure: no expectation; the outcome is random (partial faults), so
       several runs give a rate.
     """
@@ -129,8 +165,13 @@ class Scenario:
     quiet_seconds: float = 0.0
     # E3: the faults go on and off: seconds on, seconds off, seconds in all.
     flap: tuple[float, float, float] | None = None
-    # Needs semantic actions and a baseline (label_swap).
+    # Needs semantic actions and a baseline (label_swap, bad_prompt).
     semantic: bool = False
+    # F4, F5: faults on the mock Jev router. The run waits for the Jev breaker
+    # to open, then for it to close again once the faults clear.
+    jev: tuple[JevFault, ...] = ()
+    # F1-F3: a Docker action on a Compose service; needs `--docker`.
+    infra: Infra | None = None
 
     @property
     def faulted(self) -> set[str]:
@@ -159,6 +200,9 @@ def _partial(name: str, title: str, kind: str, rate: float) -> Scenario:
 
 
 BOTH_DOWN = (Fault(SMALL, "outage"), Fault(LARGE, "outage"))
+# 3 s is under the 6 s attempt timeout (APP_ATTEMPT_TIMEOUT_SECONDS), so a slow
+# call still answers; 2.5 s is over the 2 s Jev timeout (APP_JEV_TIMEOUT_SECONDS).
+SLOW_SECONDS, JEV_SLOW_SECONDS = 3.0, 2.5
 CATALOG: dict[str, Scenario] = {
     s.name: s
     for s in [
@@ -223,6 +267,56 @@ CATALOG: dict[str, Scenario] = {
             flap=(10, 10, 300),
         ),
         _one("E4", "Fault with no traffic", SMALL, "outage", quiet_seconds=120),
+        Scenario(
+            "F1",
+            "Postgres down",
+            target=None,
+            expect="no_disable",
+            fault_seconds=60,
+            infra=Infra("stop", "postgres"),
+        ),
+        # B2, then a restart after the disable. Faults set through /v1/faults
+        # are lost on a restart, so the script sets them again: a forgotten
+        # disable then shows as bad replies and a second disable.
+        _one(
+            "F2",
+            "Gateway restart during a disable",
+            SMALL,
+            "bad_format",
+            infra=Infra("restart", "gateway"),
+        ),
+        Scenario(
+            "F3",
+            "Prometheus down",
+            target=None,
+            expect="no_disable",
+            fault_seconds=60,
+            infra=Infra("stop", "prometheus"),
+        ),
+        Scenario(
+            "F4",
+            "Jev down",
+            target=None,
+            expect="breaker",
+            jev=(JevFault("outage"),),
+        ),
+        Scenario(
+            "F5",
+            "Jev slow",
+            target=None,
+            expect="breaker",
+            jev=(JevFault("slow", seconds=JEV_SLOW_SECONDS),),
+        ),
+        Scenario(
+            "G1",
+            "Slow model",
+            (Fault(SMALL, "slow", seconds=SLOW_SECONDS),),
+            target=None,
+            expect="no_disable",
+            fault_requests=12,
+        ),
+        _one("G2", "Hung model", SMALL, "hang"),
+        _one("G3", "Bad prompt", SMALL, "bad_prompt", semantic=True),
     ]
 }
 ALIASES = {"outage": "B1", "bad_format": "B2", "label_swap": "B3"}
@@ -278,6 +372,10 @@ class Reply:
     controller_action: str | None = None
     latency_ms: float | None = None
     expected_intent: str = ""
+    # The router that answered (mock_jev, jev or rule_router) and the request
+    # id, for the scenarios that look at Jev or at what was saved.
+    router: str | None = None
+    id: str | None = None
 
     @property
     def good(self) -> bool:
@@ -471,6 +569,8 @@ class Gateway:
         self.token = token
         self.sent = 0
         self.traffic: tuple[Message, ...] = TRAFFIC
+        # Runs a Docker action (action, service) for F1-F3; None without --docker.
+        self.infra: Callable[[str, str], None] | None = None
 
     def _operator(self) -> dict[str, str]:
         """Return the operator authorization header."""
@@ -488,17 +588,46 @@ class Gateway:
         items = self.health().get("interventions") or []
         return sorted(items, key=lambda i: i["at"])
 
-    def fault(self, model: str, fault: str, rate: float = 1.0) -> None:
-        """Inject a fault into a model at a rate."""
+    def fault(
+        self, model: str, fault: str, rate: float = 1.0, seconds: float | None = None
+    ) -> None:
+        """Inject a fault into a model at a rate (`seconds` for slow)."""
         payload: dict[str, Any] = {"model": model, "fault": fault}
         if fault != "none" and rate != 1.0:
             payload["rate"] = rate
+        if seconds is not None:
+            payload["seconds"] = seconds
         status, body = self.send("POST", "/v1/faults", payload, self._operator())
         if status != 200:
             raise RuntimeError(
                 f"/v1/faults answered {status}: {body}. Set APP_OPERATOR_TOKEN, "
                 "the same value, on the gateway and here."
             )
+
+    def jev_fault(
+        self, fault: str, rate: float = 1.0, seconds: float | None = None
+    ) -> None:
+        """Inject a fault into the mock Jev router (`none` clears it)."""
+        payload: dict[str, Any] = {"fault": fault}
+        if fault != "none" and rate != 1.0:
+            payload["rate"] = rate
+        if seconds is not None:
+            payload["seconds"] = seconds
+        status, body = self.send("POST", "/v1/faults/jev", payload, self._operator())
+        if status != 200:
+            raise RuntimeError(
+                f"/v1/faults/jev answered {status}: {body}. Jev must be the mock "
+                "(APP_JEV_MODE=mock), and APP_OPERATOR_TOKEN set as for /v1/faults."
+            )
+
+    def breaker_state(self) -> str:
+        """The Jev breaker's state: closed, open or half_open."""
+        return str(self.health()["jev_breaker"]["state"])
+
+    def saved(self, request_id: str) -> bool:
+        """Whether the store has this request (`/v1/requests/{id}`)."""
+        status, _ = self.send("GET", f"/v1/requests/{request_id}", None, {})
+        return status == 200
 
     def reset_windows(self) -> None:
         """Clear both models' monitor windows: an operator disable then enable
@@ -559,6 +688,8 @@ class Gateway:
             reply.fallback_reason = trace["fallback_reason"]
             reply.controller_action = trace["controller_action"]
             reply.latency_ms = trace["latency_ms"]
+            reply.router = trace.get("router")
+            reply.id = body.get("id")
         return reply
 
 
@@ -615,12 +746,28 @@ class _Run:
     def set_faults(self) -> None:
         """Inject the scenario's faults."""
         for f in self.scenario.faults:
-            self.gateway.fault(f.model, f.kind, f.rate)
+            self.gateway.fault(f.model, f.kind, f.rate, f.seconds)
+        for j in self.scenario.jev:
+            self.gateway.jev_fault(j.kind, j.rate, j.seconds)
+        infra = self.scenario.infra
+        if infra and infra.action == "stop":
+            self._docker(infra)
 
     def clear_faults(self) -> None:
         """Remove the scenario's faults."""
         for model in (SMALL, LARGE):
             self.gateway.fault(model, "none")
+        if self.scenario.jev:
+            self.gateway.jev_fault("none")
+        infra = self.scenario.infra
+        if infra and infra.action == "stop":
+            self._docker(replace(infra, action="start"))
+
+    def _docker(self, infra: Infra) -> None:
+        """Run a Docker action, or say why it can't be done."""
+        if self.gateway.infra is None:
+            raise RuntimeError(f"{self.scenario.name} needs --docker")
+        self.gateway.infra(infra.action, infra.service)
 
 
 def run_scenario(
@@ -647,8 +794,12 @@ def run_scenario(
     try:
         # Setup is inside the try: a failure here is reported as a failed run
         # and does not stop the runs after it.
+        if spec.infra and gateway.infra is None:
+            raise RuntimeError(f"{spec.name} needs --docker")
         for model in (SMALL, LARGE):
             gateway.fault(model, "none")
+        if spec.jev:
+            gateway.jev_fault("none")
         health = _wait_until_serving(gateway, interval, timeout, clock, sleep)
         run.cooldown = float(
             (health.get("controller") or {}).get("cooldown_seconds", 60)
@@ -662,7 +813,7 @@ def run_scenario(
         run.wall_start = datetime.now(timezone.utc)  # noqa: UP017
         for _ in range(normal_requests):
             run.tick("normal")
-        if spec.faults or spec.hold:
+        if spec.faults or spec.hold or spec.jev or spec.infra:
             _fault_cycle(run, "")
             for cycle in range(2, spec.cycles + 1):
                 _fault_cycle(run, f"#{cycle}")
@@ -726,9 +877,13 @@ def _fault_cycle(run: _Run, cycle: str) -> None:
             run.marks["quiet_end"] = run.now()
         if spec.flap:
             _flap(run)
+        elif spec.jev:
+            _jev_phase(run, cycle)
         elif spec.fault_requests:
             for _ in range(spec.fault_requests):
                 run.tick("fault" + cycle)
+        elif spec.fault_seconds:
+            _for_seconds(run, "fault" + cycle, spec.fault_seconds)
         else:
             acting = {spec.target} if spec.target else spec.faulted
             while run.now() - fault_at < run.timeout:
@@ -744,6 +899,8 @@ def _fault_cycle(run: _Run, cycle: str) -> None:
                 _for_seconds(
                     run, "fault" + cycle, spec.clear_after_cooldowns * run.cooldown
                 )
+            if spec.infra and spec.infra.action == "restart":
+                _restart(run, cycle)
     finally:
         run.clear_faults()
         if spec.hold:
@@ -752,9 +909,54 @@ def _fault_cycle(run: _Run, cycle: str) -> None:
     run.marks[f"cleared_at{cycle}"] = cleared_at
     models = spec.faulted or {SMALL}
     back: set[str] = set()
-    while run.now() - cleared_at < run.timeout and back != models:
+    jev_back = not spec.jev
+    while run.now() - cleared_at < run.timeout and not (back == models and jev_back):
         reply = run.tick("cleared" + cycle)
         back |= {m for m in models if _serves(reply, m)}
+        if spec.jev and not jev_back and reply.router == "mock_jev":
+            jev_back = True
+            run.marks["jev_back_at"] = reply.at
+
+
+def _jev_phase(run: _Run, cycle: str) -> None:
+    """F4, F5: send traffic until the Jev breaker opens (read from
+    /v1/health after each request), then `after_detect` more requests."""
+    began = run.now()
+    while run.now() - began < run.timeout:
+        run.tick("fault" + cycle)
+        if run.gateway.breaker_state() != "closed":
+            run.marks["breaker_open_at"] = run.now()
+            run.marks["breaker_open_request"] = len(
+                [r for r in run.replies if r.phase == "fault" + cycle]
+            )
+            break
+    for _ in range(run.scenario.after_detect):
+        run.tick("fault" + cycle)
+
+
+def _restart(run: _Run, cycle: str) -> None:
+    """F2: restart the gateway, wait until it answers, set the faults again
+    (they are lost on a restart) and send traffic to see whether the model the
+    controller disabled is still out."""
+    infra = run.scenario.infra
+    assert infra is not None
+    run.marks["restart_at"] = run.now()
+    run._docker(infra)
+    give_up = run.now() + run.timeout
+    while True:
+        try:
+            run.gateway.health()
+            break
+        except (OSError, RuntimeError, ValueError):
+            if run.now() > give_up:
+                raise RuntimeError(
+                    "The gateway did not come back after a restart"
+                ) from None
+            run.sleep(max(run.interval, 1.0))
+    run.marks["restart_end"] = run.now()
+    run.set_faults()
+    for _ in range(8):
+        run.tick("fault" + cycle)
 
 
 def _flap(run: _Run) -> None:
@@ -841,6 +1043,86 @@ def _check_scenario(result: Result, spec: Scenario, run: _Run) -> None:
             )
     if spec.flap:
         result.extra |= _flap_measures(result.interventions, spec, run)
+    if spec.expect in ("no_disable", "breaker") and (spec.infra or spec.jev):
+        if result.unavailable:
+            result.problems.append(f"{result.unavailable} requests got a 503")
+        if result.detected:
+            result.problems.append(f"{result.disabled_model} disabled")
+    if spec.jev:
+        _check_jev(result, run)
+    if spec.infra and spec.infra.service == "postgres":
+        _check_saved(result, run)
+    if spec.infra and spec.infra.action == "restart":
+        _check_restart(result, run)
+    if spec.semantic and result.detected:
+        reasons = [
+            i["reason"] for i in result.interventions if i["action"] == "disabled"
+        ]
+        if reasons and not reasons[0].startswith(SEMANTIC_REASON):
+            result.problems.append(
+                "disabled by the failure monitor, not the semantic one"
+            )
+    if spec.name == "G1":
+        fault = result.latency_ms_fault
+        normal = result.latency_ms_normal
+        if fault is not None and normal is not None:
+            result.extra["added_latency_ms"] = round(fault - normal, 1)
+            if fault - normal < spec.faults[0].seconds * 500:
+                result.problems.append("replies were not slower")
+    if spec.name == "G2":
+        timeouts = [r for r in run.replies if r.phase == "fault" and r.fallback_reason]
+        result.extra["replies_with_fallback"] = len(timeouts)
+
+
+def _check_jev(result: Result, run: _Run) -> None:
+    """F4, F5: the breaker opened, the rule router answered, and Jev came back."""
+    opened = run.marks.get("breaker_open_at")
+    fault_at = run.marks.get("fault_at")
+    fault = [r for r in run.replies if r.phase == "fault"]
+    result.extra["breaker_opened"] = opened is not None
+    if opened is None:
+        result.problems.append("the Jev breaker never opened")
+        return
+    fault_at = fault_at or 0.0
+    result.extra["breaker_open_seconds"] = round(opened - fault_at, 2)
+    result.extra["requests_to_breaker_open"] = run.marks["breaker_open_request"]
+    after = [r for r in fault if r.at > opened]
+    before = [r for r in fault if r.at <= opened]
+    result.extra["latency_ms_before_breaker_open"] = _median(before)
+    result.extra["latency_ms_after_breaker_open"] = _median(after)
+    if not any(r.router == "rule_router" for r in fault):
+        result.problems.append("the rule router never answered")
+    back = run.marks.get("jev_back_at")
+    cleared = run.marks.get("cleared_at")
+    if back is None or cleared is None:
+        result.problems.append("Jev was not answering again after the faults cleared")
+    else:
+        result.extra["jev_back_seconds"] = round(back - cleared, 2)
+
+
+def _check_saved(result: Result, run: _Run) -> None:
+    """F1: how many replies sent while Postgres was stopped were saved. With
+    the memory store, all of them: Postgres is not what saves them."""
+    ids = [r.id for r in run.replies if r.phase == "fault" and r.id]
+    saved = sum(run.gateway.saved(i) for i in ids)
+    result.extra["saved_while_stopped"] = {"sent": len(ids), "saved": saved}
+
+
+def _check_restart(result: Result, run: _Run) -> None:
+    """F2: whether the disable survived the restart. After it, the faults are
+    set again, so a model that is back in use answers badly."""
+    end = run.marks.get("restart_end")
+    if end is None:
+        result.problems.append("the gateway was not restarted")
+        return
+    start = run.marks.get("restart_at") or 0.0
+    after = [r for r in run.replies if r.at >= end and r.route == "standard"][:4]
+    small = [r for r in after if r.model == SMALL]
+    result.extra["restart_seconds"] = round(end - start, 2)
+    # Measured, not expected: with Postgres the cooldown resumes; with the
+    # memory store it is forgotten (docs/MONITORING.md, Per process).
+    result.extra["disable_survived_restart"] = not small
+    result.extra["bad_replies_after_restart"] = sum(not r.good for r in after)
 
 
 def _flap_measures(
@@ -957,6 +1239,19 @@ def print_report(results: list[Result], health: dict[str, Any]) -> None:
                 f"{late['model']} disabled {late['seconds_after_clear']} s after "
                 "the clear"
             )
+        notes += [
+            f"{key} {r.extra[key]}"
+            for key in (
+                "breaker_open_seconds",
+                "requests_to_breaker_open",
+                "jev_back_seconds",
+                "saved_while_stopped",
+                "disable_survived_restart",
+                "bad_replies_after_restart",
+                "added_latency_ms",
+            )
+            if key in r.extra
+        ]
         if "flapping" in r.extra:
             notes += [
                 f"{m}: {v['disables']} disables, {v['share_out']:.0%} out"
@@ -987,6 +1282,20 @@ def print_report(results: list[Result], health: dict[str, Any]) -> None:
                 f"{name}: a model disabled in {hits} of {len(done)} completed runs; "
                 f"median requests to detect {median}"
             )
+
+
+def compose_runner(files: list[str]) -> Callable[[str, str], None]:
+    """Return a function that runs `docker compose -f FILE ... ACTION SERVICE`
+    on this machine, for F1-F3."""
+    base = ["docker", "compose"]
+    for f in files or ["compose.yml"]:
+        base += ["-f", f]
+
+    def run(action: str, service: str) -> None:
+        """Run one Compose action; `restart` also waits for the service."""
+        subprocess.run([*base, action, service], check=True, timeout=300)
+
+    return run
 
 
 def _cell(value: float | int | str | None) -> str:
@@ -1043,6 +1352,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out", help="write every reply and result as JSON, after each run"
     )
+    parser.add_argument(
+        "--docker",
+        action="store_true",
+        help="allow F1-F3 to stop and restart Compose services on this machine",
+    )
+    parser.add_argument(
+        "--compose-file",
+        action="append",
+        default=[],
+        help="a Compose file for --docker (repeatable; default compose.yml)",
+    )
     parser.add_argument("--allow-remote", action="store_true")
     args = parser.parse_args(argv)
     base_url = args.base_url.rstrip("/")
@@ -1056,6 +1376,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
     gateway = Gateway(http_transport(base_url), os.environ.get("APP_OPERATOR_TOKEN"))
+    if args.docker:
+        gateway.infra = compose_runner(args.compose_file)
     results: list[Result] = []
     try:
         health = gateway.health()
@@ -1066,6 +1388,13 @@ def main(argv: list[str] | None = None) -> int:
                     f"Skipping {name} (label_swap): it needs "
                     "APP_SEMANTIC_ACTIONS_ENABLED=true and a baseline "
                     "(compose.measure.yml sets both)."
+                )
+                continue
+            if spec.infra and gateway.infra is None:
+                print(
+                    f"Skipping {name}: it runs `docker compose "
+                    f"{spec.infra.action} {spec.infra.service}`; pass --docker "
+                    "on the machine that runs the stack."
                 )
                 continue
             for run in range(args.runs):
