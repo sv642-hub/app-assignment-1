@@ -89,6 +89,12 @@ class Controller:
         # Called with a model's name, the reason and the seconds from the
         # first failure to the disable.
         self.on_detect: list[Callable[[BackendName, DetectReason, float], None]] = []
+        # Called with a model's name and a reason each time a call leaves its
+        # window over the failure threshold, before and whether or not the
+        # controller then acts. `on_detect` fires only after a disable.
+        self.on_unhealthy: list[Callable[[BackendName, str], None]] = []
+        # Called with each intervention as it is logged.
+        self.on_intervention: list[Callable[[Intervention], None]] = []
         self.disabled_until: dict[BackendName, float] = {}
         # Why each disabled model is out. One disabled only for wrong intents
         # still answers as a last resort (see `last_resort`).
@@ -148,6 +154,8 @@ class Controller:
         self.log.append(item)
         self.unsaved.append(item)
         self.action_counts[(action, name)] += 1
+        for hook in self.on_intervention:
+            hook(item)
 
     def operator_disable(self, name: BackendName, reason: str) -> None:
         """Hold a backend disabled until operator_enable. The caller checks that
@@ -331,6 +339,8 @@ class Controller:
             if own_route:
                 self._count_watch(name)
             return None
+        for hook in self.on_unhealthy:
+            hook(name, f"failure rate {rate:.0%} over last {len(window)} calls")
         if name in self.disabled_until and name not in self.watching:
             return None
         errors = window.count("call_error")

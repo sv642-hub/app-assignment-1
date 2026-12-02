@@ -50,7 +50,7 @@ components:
       - built: "Health: per-model window, Jev summary, interventions, recent requests, usage, chaos walkthrough"
       - built: "Jev screen: mode, breaker, usage, intent agreement"
       - built: Deployments screen
-      - todo: Chaos mode screen
+      - built: Chaos mode screen (mocks)
 
   api_routes:
     title: API routes
@@ -231,9 +231,9 @@ components:
     owner: "Pavlos · Jackson: screen"
     items:
       - built: "Three faults by hand: outage, bad format, label swap"
-      - built: Tester walkthrough for outage and bad format
-      - built: "Demo script (docs/CHAOS_DEMO.md); recovery times over many runs (mocks)"
+      - built: "Demo script (docs/CHAOS_DEMO.md); tester walkthrough"
       - built: "Scenarios A-E (20), measured on a local stack (mocks)"
+      - built: Run API and timed runs (mocks)
       - todo: "F-H: parts around the models, new hooks, real models"
 
   evaluation:

@@ -16,6 +16,12 @@ from prometheus_client import CONTENT_TYPE_LATEST
 
 from app_assignment_1 import __version__
 from app_assignment_1.auth import require_operator
+from app_assignment_1.chaos import (
+    NoActiveRun,
+    RunActive,
+    ScenarioUnavailable,
+    UnknownScenario,
+)
 from app_assignment_1.config import Settings, get_settings
 from app_assignment_1.jev import TypeSafeJevRouter, create_jev_http_client
 from app_assignment_1.labels import load_labels
@@ -29,9 +35,11 @@ from app_assignment_1.schemas import (
     BackendConfig,
     BackendMonitor,
     BackendName,
+    ChaosOverview,
     ChatRequest,
     ChatResponse,
     FaultRequest,
+    FaultRun,
     HealthResponse,
     JevBreakerStatus,
     JevFaultConfig,
@@ -41,6 +49,7 @@ from app_assignment_1.schemas import (
     ReadyResponse,
     RecentRequest,
     ReleaseRequest,
+    StartRunRequest,
 )
 from app_assignment_1.service import (
     BackendUnavailable,
@@ -479,6 +488,49 @@ def create_app(
             return gateway.set_jev_fault(payload)
         except NotAMock:
             raise HTTPException(409, "Jev is real, not the mock") from None
+
+    @app.get("/v1/faults/runs", response_model=ChaosOverview)
+    async def list_runs(request: Request) -> ChaosOverview:
+        """The chaos scenarios, the active run and the recent runs. No token:
+        it shows what a run measured, and changes nothing."""
+        gateway: Gateway = request.app.state.gateway
+        return gateway.chaos.overview()
+
+    @app.post(
+        "/v1/faults/runs",
+        response_model=FaultRun,
+        dependencies=[Depends(require_operator)],
+        responses={
+            404: {"description": "No scenario has that id"},
+            409: {"description": "A run is active, or the scenario cannot run here"},
+        },
+    )
+    async def start_run(payload: StartRunRequest, request: Request) -> FaultRun:
+        """Start a chaos scenario for `duration_seconds`. The run clears its
+        faults when the time is up; one run at a time."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.chaos.start(payload.scenario, payload.duration_seconds)
+        except UnknownScenario:
+            raise HTTPException(404, f"No scenario {payload.scenario}") from None
+        except RunActive as exc:
+            raise HTTPException(409, f"Run {exc} is still active") from None
+        except ScenarioUnavailable as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.delete(
+        "/v1/faults/runs/active",
+        response_model=FaultRun,
+        dependencies=[Depends(require_operator)],
+        responses={404: {"description": "No run is active"}},
+    )
+    async def stop_run(request: Request) -> FaultRun:
+        """End the active run now and clear its faults."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.chaos.stop()
+        except NoActiveRun:
+            raise HTTPException(404, "No run is active") from None
 
     # Internal only: Caddy does not proxy /metrics, and it stays out of /v1 and
     # the OpenAPI docs. Prometheus scrapes it on the Compose network.
