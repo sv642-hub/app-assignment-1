@@ -8,6 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
+- A reply to a message with a second question now asks the customer to send that one separately (#38).
 - CI saves the smoke and end-to-end results (pass or fail per check, route, model, timings, settings and prompt version IDs) as the `smoke-e2e-results` artifact, and the published image digests as `published-image-results`. `smoke_compose.py` takes an optional results file and `e2e_check.py` a `--results-json` option.
 - `measure_recovery.py`: chaos scenarios F1–F5 (Postgres, restart, Prometheus, Jev down, Jev slow) and G1–G3 (slow, hung, bad-prompt model); F1–F3 need `--docker`.
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
