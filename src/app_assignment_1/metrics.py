@@ -71,7 +71,7 @@ ESCALATION_OUTCOMES = (
 )
 
 
-PROBE_USES = ("fallback", "support")
+PROBE_USES = ("decision", "fallback", "support")
 PROBE_STATUSES = ("ok", "no_input", "timeout", "error")
 
 
@@ -285,8 +285,9 @@ class GatewayMetrics:
             self.escalations.labels(outcome)
         self.probe_latency = Histogram(
             "gateway_probe_latency_seconds",
-            "Time of one live probe score, by use (fallback: on the request "
-            "path while Jev is out; support: in the background) and status "
+            "Time of one live probe score, by use (decision: on the request "
+            "path with the switch on probe; fallback: on the request path "
+            "while Jev is out; support: in the background) and status "
             "(ok, no_input, timeout, error).",
             ["use", "status"],
             buckets=LATENCY_BUCKETS,
@@ -314,6 +315,11 @@ class GatewayMetrics:
             registry=self.registry,
         )
         self.probe_skipped.labels("busy")
+        self.escalation_switch_changes = Counter(
+            "gateway_escalation_switch_changes",
+            "Changes to the escalation switch through the operator route.",
+            registry=self.registry,
+        )
         self.registry.register(_GatewayStateCollector(gateway))
 
     def render(self) -> bytes:

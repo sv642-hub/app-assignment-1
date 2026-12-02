@@ -136,13 +136,20 @@ class Settings(BaseSettings):
     # escalations are still reported with it off.
     escalation_enabled: bool = False
     escalation_threshold: float = Field(default=0.5, ge=0, le=1)
-    # The linear probe as Jev's fallback and support (probe_live.py). off: not
-    # used. shadow: after each small-model reply, score it in the background
-    # for the monitor, next to Jev's intent answer; never delays the customer.
-    # fallback: shadow, and when Jev is out (the rule router routed the
-    # message) score the small model's reply on the request path; below the
-    # threshold the large model answers too. If the probe fails or is slow,
-    # escalation uses token confidence as configured above.
+    # The escalation switch at startup: what decides escalation on every
+    # small-model reply. off, token (token confidence, as above) or probe (the
+    # live probe). Unset: token when APP_ESCALATION_ENABLED, else off. An
+    # operator can change it at runtime (POST /v1/operator/escalation) without
+    # a redeploy; a restart goes back to this value.
+    escalation_signal: Literal["off", "token", "probe"] | None = None
+    # The linear probe as Jev's fallback and support (probe_live.py). off: no
+    # background scores. shadow: after each small-model reply, score it in the
+    # background for the monitor, next to Jev's intent answer; never delays
+    # the customer. fallback: shadow, and the probe-fallback switch starts on:
+    # when Jev is out (the rule router routed the message) the probe scores
+    # the small model's reply on the request path, and below the threshold the
+    # large model answers too. The switch can change at runtime. If the probe
+    # fails or is slow, token confidence decides instead.
     probe_mode: Literal["off", "shadow", "fallback"] = "off"
     # The probe's weights and threshold (scripts/probe_live_fit.py export).
     probe_weights_path: Path = Path("config/probe.json")
@@ -315,9 +322,11 @@ class Settings(BaseSettings):
                 "control characters inside it"
             )
         self.vllm_api_key = SecretStr(value)
-        if self.probe_mode != "off" and self.probe_base_url is None:
+        if (
+            self.probe_mode != "off" or self.escalation_signal == "probe"
+        ) and self.probe_base_url is None:
             raise ValueError(
-                "probe_mode with provider_mode 'real' needs APP_PROBE_BASE_URL"
+                "the probe with provider_mode 'real' needs APP_PROBE_BASE_URL"
             )
         return self
 

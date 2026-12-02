@@ -48,6 +48,9 @@ from app_assignment_1.schemas import (
     BackendName,
     BackendReply,
     ChatResponse,
+    EscalationControl,
+    EscalationRequest,
+    EscalationSignal,
     FaultRequest,
     JevFaultConfig,
     JevFaultRequest,
@@ -103,6 +106,11 @@ class DeadlineExceeded(BackendUnavailable):
 
 class LastUsableBackend(Exception):
     """An operator asked to disable the only backend still answering."""
+
+
+class NoProbe(Exception):
+    """The escalation switch was asked to use the probe, but no probe scorer
+    is configured (real Qwen without APP_PROBE_BASE_URL)."""
 
 
 class NotAMock(Exception):
@@ -253,7 +261,6 @@ class Gateway:
         self.rule_router = RuleRouter(settings.rule_router_complex_min_words)
         self.request_deadline = settings.request_deadline_seconds
         self.alternate_reserve = settings.alternate_reserve_seconds
-        self.escalation_enabled = settings.escalation_enabled
         self.escalation_threshold = settings.escalation_threshold
         self.jev_timeout = settings.jev_timeout_seconds
         self.attempt_timeout = settings.attempt_timeout_seconds
@@ -272,14 +279,25 @@ class Gateway:
         self.reply_check_input_tokens = 0
         self.reply_check_output_tokens = 0
         self.pending_checks: set[asyncio.Task[None]] = set()
-        # The live probe: Jev's fallback and support (probe_live.py).
+        # The live probe: Jev's fallback and support (probe_live.py). With the
+        # mock models the mock scorer is always there, so the runtime switch
+        # works on the all-mock stack; with real Qwen, create_app builds the
+        # real scorer when APP_PROBE_BASE_URL is set.
         self.probe_mode = settings.probe_mode
-        self.probe: ProbeScorer | None = None
-        if self.probe_mode != "off":
-            if probe is None and settings.provider_mode == "real":
-                # create_app builds the real scorer (probe_live.py).
-                raise ValueError("APP_PROBE_MODE with real Qwen needs the scorer")
-            self.probe = probe or MockProbeScorer()
+        self.probe: ProbeScorer | None = probe
+        if probe is None and settings.provider_mode != "real":
+            self.probe = MockProbeScorer()
+        startup_signal = settings.escalation_signal or (
+            "token" if settings.escalation_enabled else "off"
+        )
+        needs_probe = self.probe_mode != "off" or startup_signal == "probe"
+        if needs_probe and self.probe is None:
+            raise ValueError("The probe is on, but no probe scorer is configured")
+        # The escalation switch (EscalationControl); set_escalation changes it.
+        self.escalation_signal: EscalationSignal = startup_signal
+        self.probe_fallback = self.probe_mode == "fallback"
+        self.escalation_changed_at: datetime | None = None
+        self.escalation_reason: str | None = None
         self.probe_threshold = (
             settings.probe_escalation_threshold
             if settings.probe_escalation_threshold is not None
@@ -455,6 +473,46 @@ class Gateway:
             raise LastUsableBackend(name)
         self.controller.operator_disable(name, reason)
 
+    def escalation(self) -> EscalationControl:
+        """The escalation switch now in use."""
+        return EscalationControl(
+            signal=self.escalation_signal,
+            probe_fallback=self.probe_fallback,
+            probe_available=self.probe is not None,
+            token_threshold=self.escalation_threshold,
+            probe_threshold=self.probe_threshold,
+            changed_at=self.escalation_changed_at,
+            reason=self.escalation_reason,
+        )
+
+    def set_escalation(self, request: EscalationRequest) -> EscalationControl:
+        """Change the escalation switch at runtime, without a redeploy. Kept
+        in memory: a restart goes back to the settings. Raises NoProbe if the
+        change needs a probe scorer and none is configured."""
+        signal = request.signal or self.escalation_signal
+        fallback = (
+            self.probe_fallback
+            if request.probe_fallback is None
+            else request.probe_fallback
+        )
+        if (signal == "probe" or fallback) and self.probe is None:
+            raise NoProbe
+        before = (self.escalation_signal, self.probe_fallback)
+        self.escalation_signal, self.probe_fallback = signal, fallback
+        self.escalation_changed_at = datetime.now(UTC)
+        self.escalation_reason = request.reason
+        # Requests answered under the new switch get a new settings ID.
+        self.settings_version = self._settings_version()
+        logger.info(
+            "Escalation switch changed: signal {} -> {}, probe fallback {} -> {}",
+            before[0],
+            signal,
+            before[1],
+            fallback,
+        )
+        self.metrics.escalation_switch_changes.inc()
+        return self.escalation()
+
     def operator_enable(self, name: BackendName, reason: str) -> None:
         """Let an operator end a model's disable and log it."""
         self.controller.operator_enable(name, reason)
@@ -492,7 +550,14 @@ class Gateway:
                 if s.probe_mode != "off" and s.probe_weights_path.exists()
                 else ()
             ),
-            [b.config.model_dump(mode="json") for b in self.backends],
+            [b.config.model_dump(mode="json") for b in self.backends]
+            # The runtime escalation switch, which can differ from the settings.
+            + [
+                {
+                    "escalation_signal": getattr(self, "escalation_signal", None),
+                    "probe_fallback": getattr(self, "probe_fallback", None),
+                }
+            ],
             prompt_version=self.prompt_version,
         )
 
@@ -933,7 +998,7 @@ class Gateway:
         self,
         request_id: UUID,
         reply: BackendReply,
-        use: Literal["fallback", "support"],
+        use: Literal["decision", "fallback", "support"],
         timeout: float,
         qwen_intent: str,
         jev_intent: str | None,
@@ -1662,30 +1727,39 @@ class Gateway:
             escalation_score = getattr(generated, "label_confidence", None)
         if escalation_score is not None:
             self.metrics.escalation_score.observe(escalation_score)
-        # Which score decides escalation: the probe's while Jev is out (probe
-        # fallback mode), else token confidence, also when the probe fails.
+        # Which score decides escalation (the escalation switch, read once per
+        # request): the probe's when the switch says probe, or while Jev is
+        # out with the probe fallback on; else token confidence, which is also
+        # the backup when the probe fails or is slow.
+        switch, fallback_on = self.escalation_signal, self.probe_fallback
+        jev_out = router_name == "rule_router"
         probe_record: ProbeScore | None = None
         signal: Literal["token_confidence", "probe"] | None = None
         unsure = (
             escalation_score is not None
             and escalation_score < self.escalation_threshold
         )
-        enabled = self.escalation_enabled
-        if small_ok and self.probe_mode == "fallback" and router_name == "rule_router":
+        # With the switch off, a low token score is still counted as shadow.
+        enabled = switch != "off"
+        if (
+            small_ok
+            and self.probe is not None
+            and (switch == "probe" or (fallback_on and jev_out))
+        ):
             remaining = self.request_deadline - (perf_counter() - start)
             probe_record = await self._probe_score(
                 request_id,
                 generated,
-                "fallback",
+                "decision" if switch == "probe" and not jev_out else "fallback",
                 max(min(self.probe_timeout, remaining), 0.001),
                 small_intent,
-                None,
+                jev_intent,
             )
             if probe_record.score is not None:
                 signal = "probe"
                 unsure = probe_record.score < self.probe_threshold
-                # Fallback mode is its own switch: the probe escalates while
-                # Jev is out even with APP_ESCALATION_ENABLED off.
+                # The probe fallback is its own switch: while Jev is out the
+                # probe escalates even with the signal off.
                 enabled = True
         if signal is None and escalation_score is not None:
             signal = "token_confidence"
@@ -1789,7 +1863,12 @@ class Gateway:
             reply=reply,
             first=result,
             format_failed=bool(format_errors),
-            probe_reply=small_reply if self.probe is not None else None,
+            # Background scores only with APP_PROBE_MODE on.
+            probe_reply=(
+                small_reply
+                if self.probe is not None and self.probe_mode != "off"
+                else None
+            ),
             qwen_intent=small_intent,
             jev_intent=jev_intent,
             probe_record=probe_record,

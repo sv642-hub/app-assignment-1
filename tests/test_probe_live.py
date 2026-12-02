@@ -351,3 +351,165 @@ def test_real_qwen_with_the_probe_needs_its_url() -> None:
             vllm_api_key="k",
             probe_mode="shadow",
         )
+
+
+# --- the runtime escalation switch --------------------------------------------
+
+TOKEN = "operator-test-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def switch_client(router=None, probe=None, **overrides):
+    config = settings(operator_token=TOKEN, **overrides)
+    client = TestClient(create_app(config, router))
+    client.__enter__()
+    gateway = client.app.state.gateway
+    if probe is not None:
+        gateway.probe = probe
+    calls = []
+
+    async def small(text):
+        calls.append(SMALL)
+        return scored("unknown", 0.9)
+
+    async def big(text):
+        calls.append(LARGE)
+        return ScoredReply(intent="unknown", reply="", policy_facts=[])
+
+    gateway.backends[0].generate = small
+    gateway.backends[1].generate = big
+    return client, gateway, calls
+
+
+def test_switch_needs_the_operator_token() -> None:
+    client, _, _ = switch_client()
+    try:
+        assert client.get("/v1/operator/escalation").status_code == 401
+        assert (
+            client.post("/v1/operator/escalation", json={"signal": "probe"}).status_code
+            == 401
+        )
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_switch_starts_from_the_settings() -> None:
+    for overrides, signal in (
+        ({}, "off"),
+        ({"escalation_enabled": True}, "token"),
+        ({"escalation_signal": "probe"}, "probe"),
+    ):
+        client, _, _ = switch_client(**overrides)
+        try:
+            body = client.get("/v1/operator/escalation", headers=AUTH).json()
+            assert body["signal"] == signal
+            assert body["probe_fallback"] is False
+            assert body["probe_available"] is True
+            assert body["changed_at"] is None
+        finally:
+            client.__exit__(None, None, None)
+
+
+def test_switching_to_probe_at_runtime_makes_the_probe_decide_with_jev_up() -> None:
+    probe = FakeScorer(score=0.1)
+    client, gateway, calls = switch_client(probe=probe)
+    try:
+        before = client.get("/v1/health").json()["settings_version"]
+        first = client.post("/v1/chat", json={"message": "card"}).json()
+        assert first["trace"]["escalated"] is False
+        assert probe.calls == 0
+        changed = client.post(
+            "/v1/operator/escalation",
+            json={"signal": "probe", "reason": "demo"},
+            headers=AUTH,
+        ).json()
+        assert changed["signal"] == "probe"
+        assert changed["reason"] == "demo"
+        assert changed["changed_at"] is not None
+        health = client.get("/v1/health").json()
+        assert health["escalation"]["signal"] == "probe"
+        assert health["settings_version"] != before
+        body = client.post("/v1/chat", json={"message": "card"}).json()
+        trace = body["trace"]
+        assert trace["router"] == "mock_jev"
+        assert trace["escalated"] is True
+        assert trace["escalation_signal"] == "probe"
+        assert trace["probe_score"] == 0.1
+        assert trace["settings_version"] == health["settings_version"]
+        assert calls == [SMALL, SMALL, LARGE]
+        metrics = client.get("/metrics").text
+        assert "gateway_escalation_switch_changes_total 1.0" in metrics
+        store = gateway.store
+    finally:
+        client.__exit__(None, None, None)
+    [record] = store.probe_scores
+    assert record.use == "decision"
+    assert record.escalated is True
+    assert record.jev_intent is not None
+
+
+def test_switching_off_stops_escalation_and_the_fallback() -> None:
+    probe = FakeScorer(score=0.1)
+    client, _, calls = switch_client(
+        router=JevDown(), probe=probe, probe_mode="fallback", escalation_enabled=True
+    )
+    try:
+        assert (
+            client.get("/v1/operator/escalation", headers=AUTH).json()
+            == (client.get("/v1/health").json()["escalation"])
+        )
+        client.post(
+            "/v1/operator/escalation",
+            json={"signal": "off", "probe_fallback": False},
+            headers=AUTH,
+        )
+        body = client.post("/v1/chat", json={"message": "card"}).json()
+        assert body["trace"]["escalated"] is False
+        # No score on the request path; the background score (APP_PROBE_MODE)
+        # still runs for the monitor.
+        assert body["trace"]["probe_score"] is None
+        assert calls == [SMALL]
+        # A field left out keeps its value.
+        kept = client.post(
+            "/v1/operator/escalation", json={"probe_fallback": True}, headers=AUTH
+        ).json()
+        assert (kept["signal"], kept["probe_fallback"]) == ("off", True)
+        body = client.post("/v1/chat", json={"message": "card"}).json()
+        # Jev is out and the fallback is back on: the probe escalates.
+        assert body["trace"]["escalated"] is True
+        assert body["trace"]["escalation_signal"] == "probe"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_switch_refuses_the_probe_when_no_scorer_is_configured() -> None:
+    client, gateway, _ = switch_client()
+    try:
+        gateway.probe = None
+        response = client.post(
+            "/v1/operator/escalation", json={"signal": "probe"}, headers=AUTH
+        )
+        assert response.status_code == 409
+        response = client.post(
+            "/v1/operator/escalation", json={"probe_fallback": True}, headers=AUTH
+        )
+        assert response.status_code == 409
+        # Token confidence needs no scorer.
+        ok = client.post(
+            "/v1/operator/escalation", json={"signal": "token"}, headers=AUTH
+        )
+        assert ok.status_code == 200
+        assert ok.json()["probe_available"] is False
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_switch_rejects_an_unknown_signal() -> None:
+    client, _, _ = switch_client()
+    try:
+        response = client.post(
+            "/v1/operator/escalation", json={"signal": "always"}, headers=AUTH
+        )
+        assert response.status_code == 422
+    finally:
+        client.__exit__(None, None, None)

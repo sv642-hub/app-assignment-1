@@ -31,6 +31,8 @@ from app_assignment_1.schemas import (
     BackendName,
     ChatRequest,
     ChatResponse,
+    EscalationControl,
+    EscalationRequest,
     FaultRequest,
     HealthResponse,
     JevBreakerStatus,
@@ -47,6 +49,7 @@ from app_assignment_1.service import (
     DeadlineExceeded,
     Gateway,
     LastUsableBackend,
+    NoProbe,
     NotAMock,
     ReleaseNotSaved,
     ReleaseSaveUnknown,
@@ -346,6 +349,7 @@ def create_app(
             semantic=gateway.semantic.stats(),
             semantic_rules=gateway.semantic.rules,
             jev_usage=gateway.jev_usage(),
+            escalation=gateway.escalation(),
         )
 
     # Operator routes. Caddy proxies /v1, so the token is what guards them.
@@ -452,6 +456,35 @@ def create_app(
             raise HTTPException(503, UNKNOWN_SAVE) from None
         except ReleasesNotLoaded:
             raise HTTPException(503, NOT_LOADED) from None
+
+    @app.get(
+        "/v1/operator/escalation",
+        response_model=EscalationControl,
+        dependencies=[Depends(require_operator)],
+    )
+    async def get_escalation(request: Request) -> EscalationControl:
+        """The escalation switch now in use."""
+        gateway: Gateway = request.app.state.gateway
+        return gateway.escalation()
+
+    @app.post(
+        "/v1/operator/escalation",
+        response_model=EscalationControl,
+        dependencies=[Depends(require_operator)],
+        responses={409: {"description": "No probe scorer is configured"}},
+    )
+    async def set_escalation(
+        payload: EscalationRequest, request: Request
+    ) -> EscalationControl:
+        """Change what decides escalation, at runtime: `signal` (off, token or
+        probe) for every small-model reply, and `probe_fallback` for while Jev
+        is out. Takes effect on the next request; a restart goes back to the
+        settings."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.set_escalation(payload)
+        except NoProbe:
+            raise HTTPException(409, "No probe scorer is configured") from None
 
     @app.post(
         "/v1/faults",

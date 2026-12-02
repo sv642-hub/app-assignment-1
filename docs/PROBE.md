@@ -228,6 +228,19 @@ The probe's role in the gateway is to back Jev up, not to replace it (`docs/arch
 - `shadow`: after the customer has the reply, the gateway scores each small-model reply that passed the format check, in the background. The score is saved in `probe_scores` with the small model's intent and Jev's, and counted in `gateway_probe_score` by whether Jev agreed. The customer never waits for it.
 - `fallback`: as `shadow`, and also when Jev is out (the rule router routed the message), the gateway scores the small model's reply on the request path, at most `APP_PROBE_TIMEOUT_SECONDS` (default 1 s). Below the threshold the large model answers too, as with escalation, even with `APP_ESCALATION_ENABLED` off. If the probe fails or times out, token confidence decides, as configured. The trace shows `probe_score` and `escalation_signal` (`probe` or `token_confidence`), and `fallback_reason` has `probe_escalation`.
 
+**The escalation switch, at runtime.** What decides escalation can change without a redeploy, through an operator route (needs `APP_OPERATOR_TOKEN`):
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/operator/escalation
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"signal": "probe", "reason": "demo"}' http://localhost:8080/v1/operator/escalation
+```
+
+- `signal`, for every small-model reply: `off` (never escalate; a low token score still counts as `shadow`), `token` (token confidence below `APP_ESCALATION_THRESHOLD`) or `probe` (the probe's score below its threshold, with token confidence as the backup).
+- `probe_fallback`: while Jev is out, the probe decides, whatever `signal` says.
+
+A field left out keeps its value. The change applies from the next request, is logged and counted (`gateway_escalation_switch_changes_total`), and gives later requests a new `settings_version`. `/v1/health` shows the switch under `escalation`. The switch is kept in memory, so a restart goes back to the settings: `APP_ESCALATION_SIGNAL` (unset means `token` with `APP_ESCALATION_ENABLED`, else `off`) and `APP_PROBE_MODE=fallback` for the fallback. The route refuses the probe (409) when no scorer is configured: with real Qwen, that means `APP_PROBE_BASE_URL` is unset. A request-path score is saved with `use` `decision` (switch on probe) or `fallback` (Jev out).
+
 With the mock models the mock scorer returns the mock's keyword confidence (0.9 or 0.3, threshold 0.5). It measures nothing, but it lets both paths run on the all-mock stack.
 
 **How the score is made.** Option C from #185: a separate vLLM server in pooling mode (`compose.gpu-probe.yml`, `vllm-probe`). The small model's server returns its prompt and reply token IDs (`return_token_ids`, asked for only when the probe is on; checked against v0.33.0 on 2026-12-01). The gateway sends the prompt's IDs and the reply's up to the intent label's last token to `/v1/embeddings`, and LAST pooling returns that token's hidden state. The model is causal, so this is the state the small model had there. The gateway applies the 2,048 weights in `config/probe.json` itself. No text is sent, and the served models are not changed, so their replies and latency are not either.

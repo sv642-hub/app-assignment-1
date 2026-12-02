@@ -239,6 +239,36 @@ class OperatorRequest(StrictModel):
     reason: str = Field(default="operator request", min_length=1, max_length=200)
 
 
+EscalationSignal = Literal["off", "token", "probe"]
+
+
+class EscalationControl(StrictModel):
+    """The escalation switch, set at startup and changed at runtime through
+    the operator route. `signal` decides escalation on every small-model
+    reply: off (never), token (token confidence) or probe. `probe_fallback`
+    lets the probe decide while Jev is out, whatever `signal` says.
+    `probe_available` says whether a probe scorer is configured."""
+
+    signal: EscalationSignal
+    probe_fallback: bool
+    probe_available: bool
+    token_threshold: float = Field(ge=0, le=1)
+    probe_threshold: float = Field(gt=0, lt=1)
+    # When an operator last changed it, and why; None since startup.
+    changed_at: datetime | None = None
+    reason: str | None = None
+
+
+class EscalationRequest(StrictModel):
+    """The body of POST /v1/operator/escalation. A field left out keeps its
+    current value."""
+
+    signal: EscalationSignal | None = None
+    probe_fallback: bool | None = None
+    # Logged; never put customer data here.
+    reason: str = Field(default="operator request", min_length=1, max_length=200)
+
+
 class BackendMonitor(StrictModel):
     """One model's failure window and controller state."""
 
@@ -522,3 +552,5 @@ class HealthResponse(StrictModel):
     prompt_version: str | None = None
     semantic: list[SemanticStatus]
     semantic_rules: SemanticRules
+    # The escalation switch now in use; None from an older gateway.
+    escalation: EscalationControl | None = None

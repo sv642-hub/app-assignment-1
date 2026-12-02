@@ -8,7 +8,7 @@ Smart AI Gateway (DSAN 6700 final project): a FastAPI gateway that routes bankin
 
 ## Layout
 
-- `src/app_assignment_1/api.py`: FastAPI app, the `/v1/chat`, `/v1/requests/{id}` and `/v1/health` routes, the operator routes (`/v1/operator/models/{name}/disable`, `/enable`, `/release` and `/rollback`, `/v1/faults` and `/v1/faults/jev`, behind `APP_OPERATOR_TOKEN`), and the internal `/metrics` route.
+- `src/app_assignment_1/api.py`: FastAPI app, the `/v1/chat`, `/v1/requests/{id}` and `/v1/health` routes, the operator routes (`/v1/operator/models/{name}/disable`, `/enable`, `/release` and `/rollback`, `/v1/faults` and `/v1/faults/jev`, and `/v1/operator/escalation`, the runtime escalation switch, all behind `APP_OPERATOR_TOKEN`), and the internal `/metrics` route.
 - `src/app_assignment_1/logs.py`: loguru setup (JSON lines or text, stdlib logging routed through it), the per-request fields (`annotate`, `add_tokens`) and `scrub`, which drops fields named like a message, reply or secret. Never log message text, replies or keys; log codes, counts and durations.
 - `src/app_assignment_1/middleware.py`: pure-ASGI middleware: `X-Request-ID` (kept only if plain, else new), the `APP_MAX_BODY_BYTES` limit (413), and one `request completed` log line per request.
 - `src/app_assignment_1/ratelimit.py`: per-client token bucket for `/v1/chat` and `/v1/chat/stream` (429 with `Retry-After`; `APP_RATE_LIMIT_PER_MINUTE`, `APP_RATE_LIMIT_BURST`, `APP_TRUST_FORWARDED_FOR`). Scripts that send bursts (demo, measure) need `APP_RATE_LIMIT_PER_MINUTE=0`.

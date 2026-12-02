@@ -246,16 +246,18 @@ class ReplyCheck(StrictModel):
 class ProbeScore(StrictModel):
     """One live probe score of a small-model reply (probe_live.py).
 
-    `use` says why it was scored: `fallback` on the request path while Jev was
-    out, where it decided escalation, or `support` in the background for the
-    monitor. `jev_intent` is Jev's intent answer from the same request, when it
-    gave one, so the score sits next to Jev's view; `qwen_intent` is the small
-    model's. Neither the message nor the reply is stored.
+    `use` says why it was scored: `decision` on the request path with the
+    escalation switch on probe, `fallback` on the request path while Jev was
+    out, or `support` in the background for the monitor. A request-path score
+    decided escalation unless it failed. `jev_intent` is Jev's intent answer
+    from the same request, when it gave one, so the score sits next to Jev's
+    view; `qwen_intent` is the small model's. Neither the message nor the
+    reply is stored.
     """
 
     request_id: UUID
     finished_at: AwareDatetime
-    use: Literal["fallback", "support"]
+    use: Literal["decision", "fallback", "support"]
     mocked: bool
     status: Literal["ok", "no_input", "timeout", "error"]
     latency_ms: float = Field(ge=0)
