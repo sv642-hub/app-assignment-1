@@ -86,6 +86,10 @@ export default function App() {
     setTurns((current) => current.map((t) => (t.id === id ? { ...t, ...update } : t)));
   }, []);
 
+  const rate = useCallback((id, rating) => {
+    setTurns((current) => current.map((t) => (t.id === id ? { ...t, rating } : t)));
+  }, []);
+
   const go = (next) => {
     window.location.hash = next === "chat" ? "" : `/${next}`;
     setView(next);
@@ -106,7 +110,7 @@ export default function App() {
       />
       <main className="main">
         {view === "chat" ? (
-          <ChatView turns={turns} message={draft} setMessage={setDraft} onSend={send} />
+          <ChatView turns={turns} message={draft} setMessage={setDraft} onSend={send} onRate={rate} />
         ) : view === "chaos" ? (
           <ChaosView health={health} />
         ) : view === "jev" ? (

@@ -78,14 +78,14 @@ def stack(jev="mock", qwen="mock", router=None, route=None, model=None, intent=N
     return Handler
 
 
-def run(handler):
+def run(handler, *extra):
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
         return subprocess.run(
-            [sys.executable, str(SCRIPT), url], capture_output=True, text=True
+            [sys.executable, str(SCRIPT), url, *extra], capture_output=True, text=True
         )
     finally:
         server.shutdown()
@@ -135,3 +135,12 @@ def test_real_qwen_prints_a_wrong_intent_instead_of_failing():
 def test_mock_qwen_with_a_wrong_intent_fails():
     done = run(stack(intent="exchange_rate"))
     assert done.returncode != 0
+
+
+def test_results_file_is_written_on_pass_and_on_failure(tmp_path):
+    ok, bad = tmp_path / "ok.json", tmp_path / "bad.json"
+    assert run(stack(), str(ok)).returncode == 0
+    data = json.loads(ok.read_text())
+    assert data["passed"] is True and len(data["requests"]) == 3
+    assert run(stack(intent="exchange_rate"), str(bad)).returncode != 0
+    assert json.loads(bad.read_text())["passed"] is False

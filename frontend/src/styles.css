@@ -363,6 +363,23 @@ p {
   color: var(--complex-fg);
 }
 
+.feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.thumb {
+  font-size: 15px;
+  opacity: 0.55;
+}
+
+.thumb-on {
+  opacity: 1;
+  background: var(--accent-soft, rgba(0, 0, 0, 0.08));
+  border-radius: 6px;
+}
+
 .link-button {
   padding: 2px 8px;
   min-height: 28px;
