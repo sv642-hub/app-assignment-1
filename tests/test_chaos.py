@@ -213,11 +213,40 @@ async def test_a_pass_before_detection_is_not_recovery() -> None:
     assert f.runs.active is not None and f.runs.active.recovery is None
     f.now = 4
     f.runs.reply(SMALL, True)  # the faulted model does not count
+    f.runs.reply(LARGE, True)  # detected, but nothing has acted yet
+    assert f.runs.active.recovery is None
+    f.now = 5
+    f.runs.intervention(disable(SMALL))
+    f.now = 6
     f.runs.reply(LARGE, True)
     run = f.runs.stop()
     assert run.detection_seconds == 3
-    assert run.recovery_seconds == 4
-    assert run.replies == 3
+    assert run.intervention_seconds == 5
+    assert run.recovery_seconds == 6
+    assert run.replies == 4
+
+
+@in_loop
+async def test_no_recovery_without_an_intervention() -> None:
+    """B3 with semantic actions off: detected, never acted on, so the large
+    model's good replies are not a recovery."""
+    f = Fixture()
+    f.runs.start("small_label_swap", 60)
+    f.now = 2
+    f.runs.semantic_status(SMALL, "above_baseline")
+    f.now = 3
+    f.runs.reply(LARGE, True)
+    run = f.runs.stop()
+    assert run.detection_seconds == 2 and run.recovery_seconds is None
+
+
+@in_loop
+async def test_label_swap_needs_the_mock_jev() -> None:
+    f = Fixture()
+    f.runs._jev_mocked = lambda: False
+    listed = {s.id: s for s in f.runs.scenarios()}
+    assert listed["small_label_swap"].available is False
+    assert listed["small_outage"].available is True
 
 
 @in_loop

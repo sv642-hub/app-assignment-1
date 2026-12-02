@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.jsx";
@@ -86,11 +86,15 @@ it("shows a dash for a time that never happened and refuses an unavailable scena
   expect(screen.getByRole("option", { name: /B3/ })).toBeDisabled();
 });
 
-it("sends test traffic only while a run is active", async () => {
+it("sends test traffic only while a run is active and a token is entered", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const { calls } = gateway({ scenarios, active: run({ state: "active", end_reason: null, ended_at: null }), runs: [] });
   render(<ChaosView health={healthyHealth} />);
   await screen.findByRole("region", { name: "Active run" });
+  // A read-only viewer sends nothing.
+  await act(() => vi.advanceTimersByTimeAsync(TRAFFIC_MS * 2 + 50));
+  expect(calls.filter(([url]) => url === "/v1/chat")).toHaveLength(0);
+  fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "demo" } });
   await act(() => vi.advanceTimersByTimeAsync(TRAFFIC_MS * 2 + 50));
   expect(calls.filter(([url]) => url === "/v1/chat").length).toBeGreaterThanOrEqual(2);
 });

@@ -335,6 +335,7 @@ class Gateway:
                 if self.controller.is_disabled(b.config.name)
             ],
             lambda: all(isinstance(b, MockBackend) for b in self.backends),
+            lambda: self.jev_mocked,
         )
         self.controller.on_unhealthy.append(self.chaos.unhealthy)
         self.controller.on_intervention.append(self.chaos.intervention)

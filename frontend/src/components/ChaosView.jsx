@@ -35,7 +35,7 @@ function Measures({ run }) {
     <dl className="chaos-measures">
       <div><dt>Detected</dt><dd>{seconds(run.detection_seconds)}</dd></div>
       <div><dt>Intervened</dt><dd>{seconds(run.intervention_seconds)}</dd></div>
-      <div><dt>Recovered</dt><dd>{seconds(run.recovery_seconds)}</dd></div>
+      <div><dt>Customers served again</dt><dd>{seconds(run.recovery_seconds)}</dd></div>
       <div><dt>Failed replies</dt><dd>{run.failed_replies}</dd></div>
     </dl>
   );
@@ -90,7 +90,7 @@ function PastRuns({ runs }) {
       <table className="log" aria-label="Past runs">
         <thead>
           <tr>
-            <th>Scenario</th><th>Detected</th><th>Intervened</th><th>Recovered</th>
+            <th>Scenario</th><th>Detected</th><th>Intervened</th><th>Customers served again</th>
             <th>Failed replies</th><th>False interventions</th><th>Ended</th>
           </tr>
         </thead>
@@ -140,15 +140,18 @@ export default function ChaosView({ health }) {
   }, []);
 
   // Detection needs requests, so while a run is active the screen sends a
-  // steady trickle of test messages. A 503 is an expected answer, not an error.
+  // steady trickle of test messages, but only from a browser with the operator
+  // token entered, so read-only viewers add no traffic (each message is a paid
+  // Jev call on the real stack). A 503 is an expected answer, not an error.
+  const sending = Boolean(token.trim()) && traffic;
   useEffect(() => {
-    if (!activeId || !traffic) return undefined;
+    if (!activeId || !sending) return undefined;
     let next = 0;
     const timer = setInterval(() => {
       sendChat(TEST_MESSAGES[next++ % TEST_MESSAGES.length]).catch(() => {});
     }, TRAFFIC_MS);
     return () => clearInterval(timer);
-  }, [activeId, traffic]);
+  }, [activeId, sending]);
 
   async function act(action) {
     setPending(true);
@@ -200,7 +203,7 @@ export default function ChaosView({ health }) {
               </label>
               <label className="chaos-check">
                 <input type="checkbox" checked={traffic} onChange={(e) => setTraffic(e.target.checked)} />
-                Send test traffic during the run
+                Send test traffic during the run (needs the token)
               </label>
               <button type="submit" disabled={!canStart}>{pending ? "Working…" : "Start"}</button>
             </fieldset>
@@ -215,7 +218,8 @@ export default function ChaosView({ health }) {
           )}
           <section className="card" aria-label="Past runs section">
             <h2>Past runs</h2>
-            <p className="muted">A dash means it never happened, which is a result too.</p>
+            <p className="muted">A dash means it never happened, which is a result too.
+              "Customers served again" is the first good reply from the other model after the controller acted; it is not the time until the faulted model answers again (docs/CHAOS_SCENARIOS.md). A run that ends without a disable leaves its failures in the monitor's window, so wait a minute before the next run.</p>
             <PastRuns runs={overview.runs} />
             {latest && <RunSettings settings={latest.settings} />}
           </section>

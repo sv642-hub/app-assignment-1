@@ -8,7 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
-- Chaos mode screen and run API (`/v1/faults/runs`): start a simulated fault for a set time and read detection, intervention and recovery times, failed replies and false interventions (#85).
+- Chaos mode screen and run API (`/v1/faults/runs`): start a simulated fault for a set time and read detection, intervention and recovery times, failed replies and false interventions (#85). Test traffic comes only from a browser with the operator token; "Customers served again" counts only after the controller acts; the label-swap run needs the mock Jev.
 - `measure_recovery.py`: chaos scenarios F1–F5 (Postgres, restart, Prometheus, Jev down, Jev slow) and G1–G3 (slow, hung, bad-prompt model); F1–F3 need `--docker`.
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - `scripts/probe_gate.py`: reads Qwen3-1.7B activations at the intent label and the reply's end, picks the layer on train by cross-validation, and runs the probe gate on dev. The first real run passed on 2026-11-30 (probe AUROC 0.981 against 0.681 for token confidence; docs/PROBE.md, Result).

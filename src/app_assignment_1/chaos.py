@@ -188,6 +188,7 @@ class ChaosRuns:
         settings: Callable[[], RunSettings],
         disabled: Callable[[], list[BackendName]],
         mocked: Callable[[], bool],
+        jev_mocked: Callable[[], bool] = lambda: True,
     ):
         """Take the gateway's clock and the few things a run needs from it."""
         self.clock = clock
@@ -196,6 +197,7 @@ class ChaosRuns:
         self._settings = settings
         self._disabled = disabled
         self._mocked = mocked
+        self._jev_mocked = jev_mocked
         self.active: _Run | None = None
         self.finished: deque[FaultRun] = deque(maxlen=RECENT_RUNS)
         self._ids = count(1)
@@ -211,6 +213,10 @@ class ChaosRuns:
             reason = None
             if not self._mocked():
                 reason = "Faults need the mock Qwen models."
+            elif item.needs_baseline and not self._jev_mocked():
+                # The semantic monitor only scores when Jev and the model are
+                # both mocks or both real, and the models here are mocks.
+                reason = "Needs the mock Jev, so the semantic monitor can score."
             elif item.needs_baseline and baseline is None:
                 reason = (
                     "Needs a semantic baseline"
@@ -346,9 +352,11 @@ class ChaosRuns:
             run.false_interventions += 1
 
     def reply(self, model: BackendName, passed: bool) -> None:
-        """A reply the customer got. Recovery is the first passing reply from
-        a model that is not faulted, counting only replies after detection:
-        before it, a fallback reply says nothing about the monitor."""
+        """A reply the customer got. "Customers served again" is the first
+        passing reply from a model that is not faulted, counting only replies
+        after the controller has taken a faulted model out: before that, the
+        faulted model is still serving and a reply from the other model says
+        nothing about recovery. It is not the doc's "back after the clear"."""
         run = self.active
         if run is None:
             return
@@ -359,10 +367,11 @@ class ChaosRuns:
             passed
             and run.recovery is None
             and run.detection is not None
+            and run.intervention is not None
             and model not in run.faulted
         ):
             run.recovery = self._add(
-                run, "recovered", model, "first passing reply"
+                run, "recovered", model, "first passing reply after the intervention"
             ).seconds
 
     def unavailable_reply(self) -> None:
