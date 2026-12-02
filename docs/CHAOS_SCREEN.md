@@ -1,6 +1,6 @@
 # Chaos mode screen (spec)
 
-**Status: built.** The run API and the screen are on `main` ([#191](https://github.com/sv642-hub/app-assignment-1/pull/191)). The sections below are the spec they were built from; nothing here has been measured. It answers [#85](https://github.com/sv642-hub/app-assignment-1/issues/85) (draft spec for the screen, for discussion before any code). Jackson owns the screen; Pavlos owns the faults and the chaos scenarios (`docs/TEAM_PLAN.md`).
+**Status: built.** The run API and the screen are on `main` ([#191](https://github.com/sv642-hub/app-assignment-1/pull/191)). The sections below are the spec they were built from; nothing here has been measured. It answers [#85](https://github.com/sv642-hub/app-assignment-1/issues/85) (the request for a spec of the screen). Jackson owns the screen; Pavlos owns the faults and the chaos scenarios (`docs/TEAM_PLAN.md`).
 
 ## Goal
 
@@ -74,6 +74,6 @@ All of these depend on the controller settings (window, minimum samples, thresho
 
 1. ~~Replace the external script?~~ Answered (Pavlos): beside it. Report numbers come from `scripts/measure_recovery.py`; a run on the screen is one example. Built first: B1, B2, then B3 to B5 and D1, D2.
 2. ~~Memory or Postgres?~~ Answered (Pavlos): memory only is fine for a demo screen.
-3. **Verness:** should test traffic be marked (for example a header the gateway records in the trace) so it can be filtered out of history and metrics?
-4. **Everyone:** who runs the demo?
+3. **Open, Verness:** the screen sends its test messages as ordinary `/v1/chat` requests with no marker (`ChaosView.jsx`, `sendChat`), so they show up in history and metrics like any customer request. Should test traffic be marked (for example a header the gateway records in the trace) so it can be filtered out of history and metrics?
+4. **Open, everyone:** who runs the demo? The code does not settle this.
 5. ~~Terminal 503s?~~ Answered (Pavlos): a counter inside the run. A saved record would help history and Health too, but it is a separate change.
