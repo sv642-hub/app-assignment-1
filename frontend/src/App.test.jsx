@@ -69,6 +69,41 @@ describe("Chat", () => {
     expect(screen.queryByText(/ms\b/)).not.toBeInTheDocument();
   });
 
+  it("saves a thumbs up or down, and lets the customer change it", async () => {
+    const gateway = fakeGateway();
+    const user = renderWith(gateway);
+    await user.click(screen.getByRole("button", { name: "I lost my card" }));
+    await screen.findByText(/Freeze your card in the fictional app/);
+
+    const up = screen.getByRole("button", { name: "Helpful" });
+    const down = screen.getByRole("button", { name: "Not helpful" });
+    expect(up).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(up);
+    expect(up).toHaveAttribute("aria-pressed", "true");
+    await user.click(up);
+    await user.click(down);
+    expect(down).toHaveAttribute("aria-pressed", "true");
+    expect(up).toHaveAttribute("aria-pressed", "false");
+    // The second click on the same thumb sent nothing.
+    expect(gateway.rated).toEqual([
+      { id: "262a55b9-3baa-4e0b-8abc-58fb91432cf2", rating: "up" },
+      { id: "262a55b9-3baa-4e0b-8abc-58fb91432cf2", rating: "down" },
+    ]);
+  });
+
+  it("says so when the rating could not be saved, and keeps it unchosen", async () => {
+    const gateway = fakeGateway({ feedback: () => gateway.json({ detail: "x" }, 404) });
+    const user = renderWith(gateway);
+    await user.click(screen.getByRole("button", { name: "I lost my card" }));
+    await screen.findByText(/Freeze your card in the fictional app/);
+
+    await user.click(screen.getByRole("button", { name: "Helpful" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save that");
+    expect(screen.getByRole("button", { name: "Helpful" })).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("opens the details with the policy card and trace", async () => {
     const user = renderWith(fakeGateway());
     await user.type(screen.getByLabelText("Message"), "I lost my card{Enter}");

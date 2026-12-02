@@ -179,8 +179,9 @@ function json(body, status = 200) {
 }
 
 // A fetch stub that answers health and chat calls and records chat bodies.
-export function fakeGateway({ health = healthyHealth, chat = () => json(lostCardReply) } = {}) {
+export function fakeGateway({ health = healthyHealth, chat = () => json(lostCardReply), feedback } = {}) {
   const sent = [];
+  const rated = [];
   const fetch = (url, options = {}) => {
     if (url === "/v1/health") return json(health);
     if (url === "/v1/chat") {
@@ -188,7 +189,13 @@ export function fakeGateway({ health = healthyHealth, chat = () => json(lostCard
       sent.push(body);
       return chat(body);
     }
+    const match = /^\/v1\/requests\/([^/]+)\/feedback$/.exec(url);
+    if (match) {
+      const body = JSON.parse(options.body);
+      rated.push({ id: match[1], ...body });
+      return feedback ? feedback(body) : json({ id: match[1], rating: body.rating });
+    }
     return json({ detail: "Not Found" }, 404);
   };
-  return { fetch, sent, json };
+  return { fetch, sent, rated, json };
 }

@@ -142,6 +142,18 @@ def test_saved_request_reads_back_unchanged(make_store: MakeStore) -> None:
     run(make_store(), body)
 
 
+def test_feedback_is_kept_once_per_request_and_replaced(make_store: MakeStore) -> None:
+    async def body(store: Store) -> None:
+        saved = response()
+        await store.save_request(saved)
+        assert await store.get_feedback(saved.id) is None
+        await store.save_feedback(saved.id, "up")
+        await store.save_feedback(saved.id, "down")
+        assert await store.get_feedback(saved.id) == "down"
+
+    run(make_store(), body)
+
+
 def test_recent_requests_are_newest_first_and_limited(make_store: MakeStore) -> None:
     async def body(store: Store) -> None:
         saved = [response(n) for n in range(5)]

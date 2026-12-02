@@ -17,14 +17,15 @@ from pydantic import TypeAdapter, ValidationError
 
 from app_assignment_1.backends import Backend, MockBackend
 from app_assignment_1.breaker import CircuitBreaker
+from app_assignment_1.chaos import ChaosRuns
 from app_assignment_1.config import Settings, settings_version
-from app_assignment_1.intents import load_intents
+from app_assignment_1.intents import load_intents, other_matches
 from app_assignment_1.jev import REPLY_MARKER, TypeSafeJevRouter
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.logs import add_tokens
 from app_assignment_1.metrics import GatewayMetrics
 from app_assignment_1.monitor import RESTORE_ACTIONS, SEMANTIC_REASON, Controller
-from app_assignment_1.no_match import no_match_reply
+from app_assignment_1.no_match import no_match_reply, second_question_note
 from app_assignment_1.records import JevAssessment, ReplyCheck, check_call
 from app_assignment_1.release import CanaryGuard, canary_bucket
 from app_assignment_1.releases import Releases, load_catalog
@@ -54,6 +55,7 @@ from app_assignment_1.schemas import (
     ReleaseEvent,
     ReplyCheckUsage,
     RoutingDecision,
+    RunSettings,
     Trace,
 )
 from app_assignment_1.semantic import SemanticMonitor, score
@@ -267,6 +269,7 @@ class Gateway:
         # event loop keeps only weak references to tasks, so these keep them.
         self.pending_saves: set[asyncio.Task[None]] = set()
         intents = load_intents(settings.intents_path)
+        self.intents = intents
         self.cards = TypeAdapter(dict[str, PolicyCard]).validate_json(
             settings.policy_cards_path.read_text()
         )
@@ -350,6 +353,21 @@ class Gateway:
         }
 
         self.metrics = GatewayMetrics(self)
+        self.chaos = ChaosRuns(
+            clock,
+            self.set_fault,
+            self._clear_faults,
+            self._run_settings,
+            lambda: [
+                b.config.name
+                for b in self.backends
+                if self.controller.is_disabled(b.config.name)
+            ],
+            lambda: all(isinstance(b, MockBackend) for b in self.backends),
+            lambda: self.jev_mocked,
+        )
+        self.controller.on_unhealthy.append(self.chaos.unhealthy)
+        self.controller.on_intervention.append(self.chaos.intervention)
         self.controller.on_detect.append(
             lambda name, reason, seconds: self.metrics.fault_detection.labels(
                 name, reason
@@ -486,6 +504,26 @@ class Gateway:
             [b.config.model_dump(mode="json") for b in self.backends],
             prompt_version=self.prompt_version,
         )
+
+    def _run_settings(self) -> RunSettings:
+        """The controller and semantic settings a chaos run saves."""
+        rules = self.controller.rules()
+        return RunSettings(
+            window=rules.window,
+            min_samples=rules.min_samples,
+            failure_threshold=rules.failure_threshold,
+            cooldown_seconds=rules.cooldown_seconds,
+            semantic_actions_enabled=self.semantic.rules.actions_enabled,
+            semantic_baseline=self.semantic.rules.baseline_disagreement_rate,
+        )
+
+    def _clear_faults(self) -> None:
+        """Clear every simulated fault, on both models and on mock Jev."""
+        for backend in self.backends:
+            if isinstance(backend, MockBackend):
+                self.set_fault(FaultRequest(model=backend.config.name, fault="none"))
+        if isinstance(self.router, MockJevRouter):
+            self.set_jev_fault(JevFaultRequest(fault="none"))
 
     def set_fault(self, request: FaultRequest) -> BackendConfig:
         """Change a mock model's simulated fault rates while it runs."""
@@ -1459,6 +1497,11 @@ class Gateway:
                 sample = score(generated.intent, jev)
                 rerouted = not own_route
                 self.semantic.record(backend.config.name, sample, rerouted)
+                if self.chaos.active is not None:
+                    self.chaos.semantic_status(
+                        backend.config.name,
+                        self.semantic.status(backend.config.name).status,
+                    )
                 self.metrics.semantic_samples.labels(
                     backend.config.name, sample, "rerouted" if rerouted else "own"
                 ).inc()
@@ -1616,10 +1659,12 @@ class Gateway:
             if generated is not None or deadline_exceeded:
                 break
         if deadline_exceeded:
+            self.chaos.unavailable_reply()
             self.metrics.chat_unavailable.inc()
             self.metrics.chat_latency.observe(perf_counter() - start)
             raise DeadlineExceeded
         if generated is None:
+            self.chaos.unavailable_reply()
             self.metrics.chat_unavailable.inc()
             self.metrics.chat_latency.observe(perf_counter() - start)
             raise BackendUnavailable
@@ -1693,6 +1738,12 @@ class Gateway:
             self.metrics.escalations.labels(outcome).inc()
         intent, reply, facts = shaped.intent, shaped.reply, shaped.facts
         format_errors, uncarded = shaped.format_errors, shaped.uncarded
+        if not format_errors and intent != UNKNOWN:
+            # A second topic in the same message: the reply covers one, so
+            # ask for the other in its own message. Fixed text; keywords only.
+            other = other_matches(self.intents, message, intent)
+            if other:
+                reply += second_question_note(other[0])
 
         _, version_id, canary = picks[backend.config.name]
         mocked = getattr(backend, "mocked", True)
@@ -1732,6 +1783,7 @@ class Gateway:
             ),
         )
         trace = response.trace
+        self.chaos.reply(trace.model, trace.format_check == "passed")
         self.metrics.chat_requests.labels(
             trace.route, trace.model, trace.reply_source, trace.format_check
         ).inc()
