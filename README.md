@@ -778,6 +778,8 @@ uv run python scripts/run_eval.py escalation eval/dev-small.jsonl eval/dev-large
 
 For each threshold it prints accuracy, macro F1, how many messages went to the large model, and how many of those the large model got right where the small one was wrong (`gained`) or the reverse (`lost`). `--thresholds 0.2,0.4` picks the thresholds and `--json` gives the same as JSON. Pick the threshold on the dev split (1,989 messages) and check it once on the test set; the command says so when it is given test-set results. The replay assumes the large model is usable and has time left, which a live request may not. A failed small call is the same at every threshold: the gateway tries the large model for it as a fallback, not an escalation. Results from before the runner saved confidence are refused; run the small target again into a new file.
 
+The PIN description for `get_physical_card` changes the shared Jev and Qwen option set from `labels-56bbb4503e71` to `labels-9d8ce218d535` (#164). Keep before-and-after evaluation files separate.
+
 Results are JSONL: a `run` line with the dataset's SHA-256, the target, the model, `option_set_version` and the git commit, then one line per message keyed by its row in the dataset. They hold **no message or reply text**. A stopped run continues when you rerun the same command from the same git commit; a different commit is refused, so one file never mixes two versions of the code. A cut-off last line (after a kill or a full disk) is dropped and that message sent again.
 
 Failed calls come in two kinds, and both count as wrong:
