@@ -82,6 +82,7 @@ components:
     items:
       - built: "Fallback; 6 s a call, 45 s total"
       - built: vLLM client with error codes
+      - built: "Escalation to 4B (off by default)"
       - simulated: "Default: mocks"
       - todo: First live run in the app
 
@@ -202,15 +203,15 @@ components:
       - todo: First live run in the app
 
   probe:
-    title: Probe (stretch, offline)
+    title: "Probe: Jev's fallback and support"
     owner: Jackson
     style: stretch
     items:
-      - built: Offline gate CLI
-      - built: "Escalation to 4B on token confidence, off by default"
-      - built: Intent-token ModelLens extractor
-      - built: Gate run on real activations; passed offline
-      - todo: Probe in the live path (#185)
+      - built: "Gate passed offline: AUROC 0.981 vs 0.681"
+      - built: "Same AUROC on vLLM's own activations (0.980)"
+      - todo: "Jev out: decides escalation to 4B"
+      - todo: "Jev up: scores each reply for the monitor"
+      - todo: "Scoring server on the GPU, off the customer path"
 
   ci:
     title: CI smoke tests (GitHub Actions)
@@ -272,9 +273,9 @@ layout:
     api_routes: [620, 240, 340, 180]
     router_client: [965, 240, 340, 180]
     canary_splitter: [620, 425, 340, 150]
-    backend_client: [965, 425, 340, 150]
+    backend_client: [965, 425, 340, 166]
     format_validation: [620, 585, 340, 160]
-    fault_hooks: [965, 585, 340, 160]
+    fault_hooks: [965, 601, 340, 144]
     jev_intent: [620, 850, 225, 222]
     semantic_monitor: [855, 850, 225, 244]
     controller: [1090, 850, 225, 222]
@@ -315,3 +316,5 @@ layout:
     - {kind: planned, points: [[1790, 600], [1805, 600], [1805, 295], [1790, 295]]}
     - {kind: planned, points: [[1805, 455], [1790, 455]]}
     - {kind: probe, points: [[1790, 625], [1850, 625], [1850, 1175], [1790, 1175]], label: same weights, label_at: [1905, 900]}
+    - {kind: probe, points: [[1420, 1120], [1380, 1120], [1380, 520], [1305, 520]], label: "escalate when Jev is out", label_at: [1430, 1330]}
+    - {kind: probe, points: [[1420, 1260], [1340, 1260], [1340, 1040], [1320, 1040]], label: "score per reply → monitor", label_at: [1600, 1330]}
