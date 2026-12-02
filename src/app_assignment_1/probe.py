@@ -13,7 +13,7 @@ import math
 import random
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Protocol, Self
 
@@ -337,8 +337,12 @@ def run_gate(
     dev: Sequence[ProbeExample],
     extractor: ActivationExtractor,
     run_info: GateRunInfo,
+    trainer: Callable[[list[list[float]], list[bool]], LinearProbe] | None = None,
 ) -> GateReport:
     """Train on `train`, then compare both scores on `dev`.
+
+    `trainer` fits the probe; it defaults to `train_probe`. The real run
+    passes the faster, regularized one in `probe_fit.py`.
 
     The probe passes only if its activations are real, the 95% interval on its
     AUROC lead over token confidence stays above zero, and the 95% interval
@@ -360,7 +364,7 @@ def run_gate(
             f"Dev set needs at least {MIN_DEV_CLASS_SIZE} correct and "
             f"{MIN_DEV_CLASS_SIZE} wrong examples."
         )
-    probe = train_probe(
+    probe = (trainer or train_probe)(
         [extractor.extract(example.prompt, example.reply) for example in train],
         [example.correct for example in train],
     )

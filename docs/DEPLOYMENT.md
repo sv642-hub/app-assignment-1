@@ -39,16 +39,27 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 | Servers | `vllm-small` (Qwen3-1.7B) on 8001 and `vllm-large` (Qwen3-4B) on 8002, bound to the private IP only |
 | Settings | `env/gpu.env`: `VLLM_BIND_IP`, `MODEL_CACHE_DIR`, `VLLM_API_KEY`, and `HF_HUB_OFFLINE=1`, so starts never contact Hugging Face. Ignored by Git |
 | Model weights | The attached volume at `/media/volume/gpu-models` (`MODEL_CACHE_DIR`) |
+| Probe run | `/media/volume/gpu-models/probe-run`, a separate checkout for `scripts/probe_gate.py` (docs/PROBE.md), with its uv cache and Python beside it on the volume (the root disk has about 10 GB free). `uv` 0.13.0 is in `~/.local/bin`. The completions files there hold reply text, mode 600, ignored by Git |
 | Start at boot | `smart-gateway-gpu.service`, the version from `b9a93b7`. It checks the bind IP, both pinned models in full and the GPU, then starts `vllm-small`, then `vllm-large`, with no build or pull. About 3 minutes |
 
 ## Change log
 
 Newest first. Times are UTC.
 
+### 2026-12-01
+
+- **Both: shelved overnight, unshelved at about 14:00.** The GPU host's private IP did not change. A large-model run started before the unshelve finished failed its first 152 calls; it was stopped and run again.
+- **GPU: `vllm-large` stopped from 14:08 to 14:23** for the probe's second pass, as on 2026-11-30, then healthy within a minute. The probe checkout on the volume is on `feat/probe-controls`; the first pass's files moved to `data/cache/probe/v1/`.
+- **CPU: a Qwen3-4B dev run** (`run_eval.py --target large`) in `~/eval-runner/eval/dev-large.jsonl`, for the probe's routing analysis.
+
 ### 2026-11-30
 
 - **CPU: deploy rehearsal on a separate mock stack** (#154; results in `docs/RUNBOOK_DEPLOY.md`, Rehearsal results). The images came from a loopback registry, since GHCR images do not exist until #155. The reboot in the test took the testers' stack down for about 46 s; all 326 requests were still there afterwards.
 - **CPU: two new backups in `~/backups/`** from the rehearsal (a manual one and the pre-restore safety backup). The testers' stack still serves on port 8080; `SITE_ADDRESS` is not set there.
+- **GPU: `vllm-large` stopped from 20:38 to 20:54** for the linear probe, which needs about 3.5 GiB of GPU memory for Qwen3-1.7B outside vLLM. Stopped and started with `docker stop` and `docker start` on the same container, and healthy again within a minute. `vllm-small` stayed up. The CPU stack serves mock Qwen, so testers saw no change.
+- **GPU: probe checkout and `uv` added** (see the table). The deployed `~/app-assignment-1` was not touched.
+- **Both: one more SSH key on `exouser`** (`jmchowes-wsl-jetstream`), for Jackson's probe runs. The GPU host is reached through the CPU instance. Remove that line from `~/.ssh/authorized_keys` to revoke it. It stays until the probe spike and the #185 work are finished, at the latest after the presentation on 2026-12-03; then it can be removed.
+- **CPU: `~/eval-runner` moved to `main`**, from a single-branch clone of `feat/eval-runner`, for the dev and train completions runs (`run_eval.py --save-completion`). Their files are in `~/eval-runner/eval/`, ignored by Git.
 
 ### 2026-11-29
 

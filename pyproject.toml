@@ -31,6 +31,8 @@ dev = [
     "mypy>=1.10",
     "pre-commit>=3.7",
     "pyyaml>=6.0",
+    # The probe fit (probe_fit.py) and its tests.
+    "numpy>=2.0",
 ]
 
 # Optional extras.
@@ -39,6 +41,7 @@ dev = [
 # Qwen3-1.7B activations. Kept out of the gateway image; see docs/PROBE.md.
 # Install with `uv sync --extra probe`.
 probe = [
+    "numpy>=2.0",
     "modellens @ git+https://github.com/SebastianVillalobosAlva/ModelLens@0d900a56f7766e494da5a2f5bf5a4dcbe76a29f5",
 ]
 
