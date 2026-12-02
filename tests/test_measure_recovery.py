@@ -804,3 +804,13 @@ def test_main_skips_infra_scenarios_without_docker(tmp_path, monkeypatch, capsys
         code = mr.main(["--scenario", "F1"])
     assert code == 1
     assert "pass --docker" in capsys.readouterr().out
+
+
+def test_clearing_a_fault_on_a_real_model_is_not_an_error():
+    def send(method, path, payload, headers):
+        return 409, {"detail": "qwen3-1.7b is not a mock model"}
+
+    gateway = mr.Gateway(send, "operator-token-for-tests")
+    gateway.fault(mr.SMALL, "none")
+    with pytest.raises(RuntimeError, match="409"):
+        gateway.fault(mr.SMALL, "outage")

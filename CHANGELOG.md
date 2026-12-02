@@ -7,6 +7,9 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 
 ## [Unreleased]
 
+### Fixed
+- `scripts/measure_recovery.py` no longer fails on a stack with real Qwen when it clears faults before a run, so F1, F3, F4 and F5 can run there.
+
 ### Added
 - Optional Prometheus scrape of the two private vLLM servers, read from `prometheus/targets/*.yml`, and a `VLLMDown` alert after two minutes of failed scrapes (#124).
 - Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).

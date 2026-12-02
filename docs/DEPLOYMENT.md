@@ -48,6 +48,7 @@ Newest first. Times are UTC.
 
 ### 2026-12-02
 
+- **CPU: chaos F and G, 23:18 to 23:43 UTC** (docs/CHAOS_SCENARIOS.md). `live-dev` was updated to `main` at `b5f63b9` and rebuilt; its Postgres and Prometheus were stopped for 60 s each. A second stack, `chaos-fg` (port `127.0.0.1:8280`), ran the mock setups and was removed with its volumes. 62 TypeSafe calls. The testers' stack was not restarted.
 - **CPU: testers switched to real Qwen** (Verness's go, #172). At 07:42 UTC:
   - **Before:** `deploy/backup.sh --label pre-real-qwen`. The database held 330 requests.
   - **The update:** `git pull --ff-only` from `e8646cd` to `8f486d8`, a new `env/deploy.env` with `COMPOSE_EXTRA_FILES=compose.real.yml`, then `up -d --build --wait` with `compose.real.yml` and the key from `~/.vllm_api_key` in the shell only. Migration 009 ran.

@@ -598,6 +598,9 @@ class Gateway:
         if seconds is not None:
             payload["seconds"] = seconds
         status, body = self.send("POST", "/v1/faults", payload, self._operator())
+        # A real model takes no faults, so it has none to clear.
+        if status == 409 and fault == "none":
+            return
         if status != 200:
             raise RuntimeError(
                 f"/v1/faults answered {status}: {body}. Set APP_OPERATOR_TOKEN, "
