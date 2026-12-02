@@ -46,6 +46,12 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 
 Newest first. Times are UTC.
 
+### 2026-12-02
+
+- **CPU: a second stack, `live-dev`, for live runs.** A clone at `~/live-dev` on `main` at `8f486d8`, Compose project `live-dev`, real Jev and real Qwen. Its proxy listens on `127.0.0.1:8180` only (an untracked `dev-ports.yml` override), so it publishes nothing outside the instance. `env/.env` there holds the Jev key and vLLM URLs copied from the testers' file, a generated operator token and `APP_RATE_LIMIT_PER_MINUTE=0`; `env/deploy.env` names `compose.real.yml`. The testers' stack was not touched.
+- **CPU: a copy of the boot unit, `smart-gateway-live-dev.service`,** installed from `main` for the `live-dev` stack and **not enabled**, so it never starts at boot. `systemctl restart` of it took 35 s and the stack came back with real Qwen, which shows `deploy/start.sh` keeps real Qwen. Remove it with `sudo rm /etc/systemd/system/smart-gateway-live-dev.service && sudo systemctl daemon-reload`.
+- **CPU: live runs on `live-dev`.** The end-to-end check (docs/E2E_CHECK.md), the dev split through the gateway (README, Results on the real models), the semantic baseline (docs/MONITORING.md) and chaos H3 (docs/CHAOS_SCENARIOS.md). About 2,010 TypeSafe calls in all. The run files are in `~/live-dev/eval/`, with no message text.
+
 ### 2026-12-01
 
 - **Both: shelved overnight, unshelved at about 14:00.** The GPU host's private IP did not change. A large-model run started before the unshelve finished failed its first 152 calls; it was stopped and run again.

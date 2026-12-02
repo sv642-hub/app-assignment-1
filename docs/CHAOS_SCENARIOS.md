@@ -115,7 +115,7 @@ These are the faults that matter in deployment, and they belong to the GPU host.
 |---|---|---|---|---|
 | H1 | One vLLM server stopped | `docker compose ... stop vllm-small` on the GPU host | Like B1, with real latencies | real |
 | H2 | GPU host down | Shelve the GPU instance, or stop both servers | Every request gets a 503, as in the diagram's red note. Back once the start-at-boot unit has both servers up, about 3 minutes | real |
-| H3 | Wrong API key | A wrong `APP_VLLM_API_KEY` on the gateway | Every call gets a 401 and fails, so the same as H2. Shows a config mistake looks like an outage | real |
+| H3 | Wrong API key | A wrong `APP_VLLM_API_KEY` on the gateway | Every call gets a 401 and fails, so the same as H2. Shows a config mistake looks like an outage | real, measured December 2 (below) |
 | H4 | One server restarts while the other runs | Restart `vllm-large` alone | It may fail its memory check, because the margin is about 0.02 GiB, and stay down. The real version of D1's half. Fix: restart both together | real |
 | H5 | Real format failures | None: run normal traffic | Measured on the full test set (README, [Results on the real models](../README.md#results-on-the-real-models)). On November 26, 25 of 3,080 small replies (0.8%) and 1 large reply failed the check, the small model's on `pending_transfer` and `wrong_amount_of_cash_received`. On November 29, on main, 27 small (0.9%) and 0 large; with #161's schema (merged November 30), 0 and 0. That is far below the 50% a disable needs. Not measured: whether traffic on one of those two intents trips the controller on its own | real |
 
@@ -176,3 +176,16 @@ The tests in `tests/test_measure_recovery.py` check the same rules in process, w
 - **D4:** ~~should the kept model's window be cleared when the other model is usable again?~~ Done in #144; see the D4 note under the measurements.
 - **F2:** losing state on restart is known. Is it acceptable for this release, or should disables be saved to Postgres and read back at start? It's the gateway's and the monitor's call.
 - **H5:** ~~real format failures may be common enough to matter more than any injected fault~~. Not on the full test set: 0.8% and 0.03% on November 26, 0.9% and 0% on November 29, and none with #161's schema. The small model's earlier failures sat on two intents, and the schema removes them; a burst of real format failures is untested.
+
+## Measured on December 2, 2026: H3 on the real models
+
+A separate stack on the CPU instance, main at `8f486d8`, real Jev and real Qwen, default controller settings. The gateway was restarted with a wrong `APP_VLLM_API_KEY` (`deploy/start.sh start` with the key set in the shell), then sent 6 chat messages, one at a time. Run once.
+
+- All 6 chats answered 503 "No model is available", in 0.07–0.15 s. The gateway logs show the 401s from vLLM.
+- `/v1/health` counted 6 failed calls on each model (`call_failed`) and 0 completed.
+- `/v1/ready` answered 503 with both models `unreachable`. **`/v1/health` still said `status: ok`**, so a check on health alone misses this fault.
+- The controller disabled nothing. Each failure window still held 14 healthy samples from before the restart (the windows are rebuilt from Postgres), so the failure rate was 6 of 20 (0.3), under the 0.5 threshold. Disabling both models would change nothing for customers anyway.
+- With the right key, the stack was back in 8 s: `/v1/ready` 200 and the next chat 200.
+
+H1, H2 and H4 need commands on the GPU host and were not run.
+

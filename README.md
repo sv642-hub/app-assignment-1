@@ -844,7 +844,19 @@ Other things these runs show (from `score --top 10`; the November 26 run showed 
 
 From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
 
-Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, the escalation sweep and the dev split with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
+**The whole gateway on real Qwen, with routing.** Measured on December 2, 2026, on main at `8f486d8` (#161's schema included), on a separate stack on the CPU instance with real Jev and real Qwen, escalation off, Postgres store, rate limit off. One run of the Banking77 dev split (1,989 messages) through `POST /v1/chat` (`run_eval.py --target gateway`, four at a time):
+
+| Dev split | Gateway (Jev routes) | Small alone | Large alone |
+| --- | --- | --- | --- |
+| Accuracy (95% CI) | 0.549 (0.527–0.571) | 0.518 (0.496–0.540) | 0.644 (0.622–0.664) |
+| Macro F1 | 0.569 | | |
+| Messages per model | small 1,444, large 545 (27%) | | |
+| Format failures, errors | 0, 0 | | |
+| Latency p50, p95 | 578 ms, 1,633 ms | | |
+
+The small and large columns are the November 29 runs above, before #161's schema, so the gap between columns mixes the routing gain with the schema change. Jev's route sends 27% of messages to the large model and gains 3.1 points over the small model alone. The 0.99 escalation threshold sends a similar share (22%) and gained 4.4 points on the same split. The lowest-recall intents and the commonest mistakes are the same as above (`get_physical_card` 0.00, `pending_card_payment` answered `pending_transfer` 23 times).
+
+Not measured yet: latency on its own, escalation running live in the gateway, the escalation sweep with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
 
 ### Jev route-order result
 
