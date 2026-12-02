@@ -2,7 +2,8 @@
 
 Each gateway gets its own registry, so tests and restarts start from zero.
 Labels are limited to fixed sets (route, model, reply source, format check,
-reason, action). Never add message text, replies or request IDs as labels.
+reason, action, configured version). Never add message text, replies or
+request IDs as labels.
 """
 
 from collections.abc import Iterable
@@ -86,6 +87,17 @@ class GatewayMetrics:
             "gateway_chat_requests",
             "Chat requests answered, by route, model, reply source and format check.",
             ["route", "model", "reply_source", "format_check"],
+            registry=self.registry,
+        )
+        # Versions are base or one from config/releases.json, and models are
+        # the two Qwen names, so every label is a fixed set. The model shows which one
+        # answered: when one model is disabled, the other answers its route,
+        # and a canary that breaks one model would otherwise look healthy.
+        self.version_requests = Counter(
+            "gateway_version_requests",
+            "Chat requests answered, by the answering model's version, release role, "
+            "model and format check. Compare a canary with stable here.",
+            ["version", "role", "model", "format_check"],
             registry=self.registry,
         )
         # Create every label set at 0, so rate() and increase() count a burst
@@ -302,6 +314,13 @@ class GatewayMetrics:
         return generate_latest(self.registry)
 
 
+def _add(first: float | None, second: float | None) -> float | None:
+    """Sum two counts where None means none were reported; None if both are."""
+    if first is None and second is None:
+        return None
+    return (first or 0) + (second or 0)
+
+
 class _GatewayStateCollector(Collector):
     """Reads usage and controller state at scrape time, so values match /v1/health."""
 
@@ -335,13 +354,20 @@ class _GatewayStateCollector(Collector):
             "Estimated Qwen cost for replies with complete usage and prices.",
             labels=["model"],
         )
-        for usage in gateway.usage.values():
-            if usage.input_tokens is not None:
-                qwen_tokens.add_metric([usage.name, "input"], usage.input_tokens)
-            if usage.output_tokens is not None:
-                qwen_tokens.add_metric([usage.name, "output"], usage.output_tokens)
-            if usage.estimated_cost_usd is not None:
-                qwen_cost.add_metric([usage.name], usage.estimated_cost_usd)
+        # Spend counts every call, so canary calls are added to the model's
+        # stable ones here, unlike the call counts above.
+        for name, usage in gateway.usage.items():
+            canary = gateway.canary_usage[name]
+            for direction, field in (
+                ("input", "input_tokens"),
+                ("output", "output_tokens"),
+            ):
+                total = _add(getattr(usage, field), getattr(canary, field))
+                if total is not None:
+                    qwen_tokens.add_metric([usage.name, direction], total)
+            spend = _add(usage.estimated_cost_usd, canary.estimated_cost_usd)
+            if spend is not None:
+                qwen_cost.add_metric([usage.name], spend)
         yield from (qwen_tokens, qwen_cost)
 
         # Every code for every model, so a rate query sees zeros, not gaps.

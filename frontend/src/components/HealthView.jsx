@@ -17,6 +17,25 @@ const RELEASE_STATUS = {
 
 const LOG_ROWS = 5;
 
+// What one release event did, in the release history. Canary events keep the
+// model's version in `version`; the canary is in `canary`.
+function releaseChange(e) {
+  switch (e.action) {
+    case "confirmed":
+      return `confirmed ${e.version}`;
+    case "deployed":
+      return `deployed ${e.version}`;
+    case "rolled_back":
+      return `rolled back to ${e.version}`;
+    case "canary_set":
+      return `canary ${e.canary} on ${e.canary_percent}% of requests`;
+    case "canary_stopped":
+      return "canary stopped";
+    default:
+      return `${e.action} ${e.version}`;
+  }
+}
+
 // A longer explanation, closed until asked for.
 function About({ label = "About this table", children }) {
   return (
@@ -50,6 +69,7 @@ export function ReleasesPanel({ releases, history }) {
               <th scope="col">Model</th>
               <th scope="col">Version</th>
               <th scope="col">Status</th>
+              <th scope="col">Canary</th>
               <th scope="col">Rollback target</th>
             </tr>
           </thead>
@@ -64,6 +84,7 @@ export function ReleasesPanel({ releases, history }) {
                     <span className={`pill pill-${status.tone}`}>{status.label}</span>
                     {r.status === "watching" && <span className="muted small"> {r.watched_samples} of {r.watch_samples} calls</span>}
                   </td>
+                  <td className="mono">{r.canary ? `${r.canary} on ${r.canary_percent}%` : "none"}</td>
                   <td className="mono">{r.rollback_target ?? "none"}</td>
                 </tr>
               );
@@ -89,8 +110,8 @@ export function ReleasesPanel({ releases, history }) {
                   <td className="mono">{formatTime(e.at)}</td>
                   <td className="mono">{e.backend}</td>
                   <td>
-                    {e.action === "confirmed" ? `confirmed ${e.version}` : `${e.action === "deployed" ? "deployed" : "rolled back to"} ${e.version}`}
-                    {e.from_version && e.action !== "confirmed" && <span className="muted small"> (was {e.from_version})</span>}
+                    {releaseChange(e)}
+                    {e.from_version && (e.action === "deployed" || e.action === "rolled_back") && <span className="muted small"> (was {e.from_version})</span>}
                   </td>
                   <td>{e.actor}</td>
                   <td>{e.reason}</td>

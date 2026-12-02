@@ -19,8 +19,17 @@ reloads the newest event per model (`restore`).
 The rollback target is the last version known to be good: on a deploy it is
 the current version if that one is stable, else the target stays as it was,
 since an unconfirmed release is no place to roll back to.
+
+A model can also run a canary: another version from its catalog that answers
+a share of requests (release.py) while the rest stay on the version it
+serves. An operator sets or stops it; the gateway stops it when its own
+window shows it failing. Canary calls never reach the controller or the
+watch, so a canary is never set during a watch. Promoting it is a deploy of
+its version, which ends the canary and starts the watch. Any deploy or
+rollback ends the canary.
 """
 
+import copy
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,8 +39,10 @@ from loguru import logger
 from pydantic import StringConstraints, TypeAdapter
 
 from app_assignment_1.backends import Backend
+from app_assignment_1.release import in_canary
 from app_assignment_1.schemas import (
     BASE_VERSION,
+    CANARY_ACTIONS,
     VERSION_PATTERN,
     BackendConfig,
     BackendName,
@@ -58,6 +69,19 @@ class AlreadyServing(Exception):
 
 class NoRollbackTarget(Exception):
     """The model has no version to roll back to."""
+
+
+class NoCanary(Exception):
+    """The model runs no canary."""
+
+
+class Watching(Exception):
+    """The model is under watch, so a canary cannot start."""
+
+
+# What a request uses for one model: the backend, its version, and whether
+# that is the model's canary.
+Pick = tuple[Backend, str, bool]
 
 
 def load_catalog(path: Path) -> Catalog:
@@ -105,6 +129,11 @@ class Releases:
             for name in self.backends
         }
         self.unsaved: list[ReleaseEvent] = []
+        # Each model's canary backend: a copy of the model's backend with the
+        # canary version's config. None when the model runs no canary.
+        self.canary_backends: dict[BackendName, Backend | None] = dict.fromkeys(
+            self.backends
+        )
         # Goes up each time a model's config changes. A call records the value
         # it started with, so an outcome from an older version is not counted
         # against the new one.
@@ -167,6 +196,78 @@ class Releases:
             revision=self._next_revision(name),
         )
 
+    def plan_canary(
+        self, name: BackendName, version: str, percent: int, reason: str
+    ) -> ReleaseEvent:
+        """The event for an operator starting a canary or changing its share.
+        Raises UnknownVersion, AlreadyServing (the model serves it, or runs it
+        as the canary at that share already) or Watching."""
+        if version not in self.versions(name):
+            raise UnknownVersion(version)
+        current = self.state[name]
+        if version == current.version or (
+            version == current.canary and percent == current.canary_percent
+        ):
+            raise AlreadyServing(version)
+        if current.status == "watching":
+            raise Watching(name)
+        return self._canary_event(name, "operator", reason, version, percent)
+
+    def plan_canary_stop(
+        self, name: BackendName, reason: str, actor: ReleaseActor
+    ) -> ReleaseEvent:
+        """The event that ends the model's canary. Raises NoCanary."""
+        if self.state[name].canary is None:
+            raise NoCanary(name)
+        return self._canary_event(name, actor, reason, None, 0)
+
+    def _canary_event(
+        self,
+        name: BackendName,
+        actor: ReleaseActor,
+        reason: str,
+        canary: str | None,
+        percent: int,
+    ) -> ReleaseEvent:
+        """A canary event that keeps the model's version, target and status."""
+        current = self.state[name]
+        return ReleaseEvent(
+            at=datetime.now(UTC),
+            backend=name,
+            action="canary_set" if canary is not None else "canary_stopped",
+            version=current.version,
+            rollback_target=current.rollback_target,
+            actor=actor,
+            reason=reason,
+            revision=self._next_revision(name),
+            canary=canary,
+            canary_percent=percent,
+            status=current.status,
+        )
+
+    def stop_canary(self, name: BackendName, version: str, reason: str) -> bool:
+        """The gateway's stop for a failing canary: apply now, save later.
+        False if the model no longer runs `version` as its canary."""
+        if self.state[name].canary != version:
+            return False
+        event = self.plan_canary_stop(name, reason, "controller")
+        self.apply(event)
+        self.unsaved.append(event)
+        logger.warning("Stopped the canary {} of {}: {}", version, name, reason)
+        return True
+
+    def pick(self, name: BackendName, bucket: int) -> Pick:
+        """The backend a request in `bucket` uses for this model."""
+        state = self.state[name]
+        canary = self.canary_backends[name]
+        if (
+            canary is not None
+            and state.canary is not None
+            and in_canary(bucket, state.canary_percent)
+        ):
+            return canary, state.canary, True
+        return self.backends[name], state.version, False
+
     def plan_rollback(
         self, name: BackendName, reason: str, actor: ReleaseActor
     ) -> ReleaseEvent:
@@ -213,6 +314,8 @@ class Releases:
             actor="controller",
             reason=f"{self.watch_samples} calls below the failure threshold",
             revision=self._next_revision(name),
+            canary=current.canary,
+            canary_percent=current.canary_percent,
         )
         self.apply(event)
         self.unsaved.append(event)
@@ -238,6 +341,8 @@ class Releases:
                 actor="operator",
                 reason=reason,
                 revision=self._next_revision(name),
+                canary=current.canary,
+                canary_percent=current.canary_percent,
             )
         )
 
@@ -247,25 +352,45 @@ class Releases:
 
     def apply(self, event: ReleaseEvent, restoring: bool = False) -> None:
         """Make the model serve `event.version` and record the new state."""
-        backend = self.backends[event.backend]
-        if event.action != "confirmed" or restoring:
+        name = event.backend
+        backend = self.backends[name]
+        before = self.state[name]
+        canary_event = event.action in CANARY_ACTIONS
+        if (event.action != "confirmed" and not canary_event) or restoring:
             # Replaces any fault set through /v1/faults: a version is the
-            # whole config. A confirmation while running leaves the config
-            # alone; at startup it sets the confirmed version's config.
-            backend.config = self.config_for(event.backend, event.version)
-            self.generation[event.backend] += 1
-        self.state[event.backend] = ModelRelease(
-            name=event.backend,
-            version=event.version,
-            status={
+            # whole config. A confirmation or a canary change while running
+            # leaves it alone; at startup the event's version is set.
+            backend.config = self.config_for(name, event.version)
+            self.generation[name] += 1
+        if event.canary is None:
+            self.canary_backends[name] = None
+        elif restoring or event.canary != before.canary:
+            # A copy, so faults set through /v1/faults on the model's backend
+            # leave the canary alone. A new share keeps the same copy.
+            canary = copy.copy(backend)
+            canary.config = self.config_for(name, event.canary)
+            self.canary_backends[name] = canary
+        status = (
+            event.status
+            if event.status is not None
+            else {
                 "deployed": "watching",
                 "confirmed": "stable",
                 "rolled_back": "rolled_back",
-            }[event.action],  # type: ignore[arg-type]
+            }[event.action]
+        )
+        self.state[name] = ModelRelease(
+            name=name,
+            version=event.version,
+            status=status,  # type: ignore[arg-type]
             rollback_target=event.rollback_target,
+            watched_samples=before.watched_samples if canary_event else 0,
             watch_samples=self.watch_samples,
-            since=event.at,
-            versions=self.versions(event.backend),
+            # A canary change leaves the release as it was.
+            since=before.since if canary_event and not restoring else event.at,
+            versions=self.versions(name),
+            canary=event.canary,
+            canary_percent=event.canary_percent,
         )
         for hook in self.on_change:
             hook(event)
@@ -280,9 +405,9 @@ class Releases:
             self.revision[event.backend] = max(
                 self.revision[event.backend], event.revision
             )
-            known = event.version in self.versions(event.backend) and (
-                event.rollback_target is None
-                or event.rollback_target in self.versions(event.backend)
+            known = all(
+                version is None or version in self.versions(event.backend)
+                for version in (event.version, event.rollback_target, event.canary)
             )
             if not known:
                 logger.warning(

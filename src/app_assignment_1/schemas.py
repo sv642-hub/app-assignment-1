@@ -75,6 +75,10 @@ class Trace(StrictModel):
     format_errors: list[str] = Field(default_factory=list)
     fallback_reason: str | None = None
     controller_action: str | None = None
+    # The release version of the model that answered, and whether it was
+    # that model's canary. None only on requests saved before canaries existed.
+    version_id: str | None = None
+    canary: bool = False
     # Whether the reply came from a mock Qwen backend; router says whether Jev
     # was real.
     mocked: bool = True
@@ -342,7 +346,12 @@ class Intervention(StrictModel):
 BASE_VERSION = "base"
 VERSION_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 ReleaseStatus = Literal["stable", "watching", "rolled_back"]
-ReleaseAction = Literal["deployed", "confirmed", "rolled_back"]
+# canary_set starts a canary or changes its share; canary_stopped ends it.
+# Neither changes the version stable traffic gets.
+ReleaseAction = Literal[
+    "deployed", "confirmed", "rolled_back", "canary_set", "canary_stopped"
+]
+CANARY_ACTIONS = ("canary_set", "canary_stopped")
 ReleaseActor = Literal["operator", "controller"]
 # A kept record (an operator change whose save was not confirmed) has this
 # phrase in its reason. It changes nothing, so restore does not count it as a
@@ -383,6 +392,11 @@ class ModelRelease(StrictModel):
     watch_samples: int = Field(ge=1)
     since: datetime | None = None
     versions: list[str] = Field(default_factory=list)
+    # A version from the catalog that answers `canary_percent` percent of
+    # requests (picked by request ID, see release.py), apart from the
+    # controller and the watch. None when there is no canary.
+    canary: str | None = None
+    canary_percent: int = Field(default=0, ge=0, le=100)
 
 
 class ReleaseEvent(StrictModel):
@@ -403,12 +417,41 @@ class ReleaseEvent(StrictModel):
     # Per model, one higher for each change, in the order the gateway made
     # them. A restart loads the highest, whatever order the writes landed in.
     revision: int = Field(ge=1)
+    # The canary after this event (see ModelRelease). Every event carries it,
+    # so the newest event alone says what a restarted gateway serves.
+    canary: str | None = None
+    canary_percent: int = Field(default=0, ge=0, le=100)
+    # For a canary event, the status the model kept; other events imply it.
+    status: ReleaseStatus | None = None
+
+    @model_validator(mode="after")
+    def _canary_is_consistent(self) -> "ReleaseEvent":
+        """A canary has a share, differs from the version, and only canary
+        events carry a status."""
+        if (self.canary is None) != (self.canary_percent == 0):
+            raise ValueError("A canary needs a share from 1 to 100, and only then")
+        if self.canary is not None and self.canary == self.version:
+            raise ValueError("The canary must differ from the version served")
+        if (self.status is None) == (self.action in CANARY_ACTIONS):
+            raise ValueError("Canary events, and only they, carry a status")
+        return self
 
 
 class ReleaseRequest(StrictModel):
     """The body of an operator release request."""
 
     version: str = Field(pattern=VERSION_PATTERN)
+    # Saved in the release history; never put customer data here.
+    reason: str = Field(default="operator request", min_length=1, max_length=200)
+
+
+class CanaryRequest(StrictModel):
+    """An operator's canary for one model: a version and its share."""
+
+    version: str = Field(pattern=VERSION_PATTERN)
+    # The share of requests the canary answers. Changing it keeps each
+    # request's bucket, so raising it only moves stable requests over.
+    percent: int = Field(ge=1, le=100, strict=True)
     # Saved in the release history; never put customer data here.
     reason: str = Field(default="operator request", min_length=1, max_length=200)
 
@@ -432,6 +475,8 @@ class RecentRequest(StrictModel):
     model: BackendName
     fallback_reason: str | None
     format_check: Literal["passed", "failed"]
+    version_id: str | None = None
+    canary: bool = False
 
 
 # Why a backend call failed. The vLLM client's typed failures map to the first

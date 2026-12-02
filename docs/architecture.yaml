@@ -58,7 +58,7 @@ components:
     items:
       - built: "POST /v1/chat, /v1/requests/{id} and its /feedback, GET /v1/health, /docs"
       - built: GET /metrics, internal (not via Caddy)
-      - built: Operator token; disable or enable a model; deploy or roll back a release
+      - built: Operator token; disable or enable a model; model and canary releases
 
   router_client:
     title: Router client
@@ -71,10 +71,11 @@ components:
 
   canary_splitter:
     title: Canary splitter
-    owner: null
+    owner: Jackson
     items:
-      - todo: Prompt and config version by traffic share
-      - todo: Release state from Postgres
+      - built: A share of one model's traffic
+      - built: Stops a failing canary itself
+      - todo: Prompt version, with real Qwen
 
   backend_client:
     title: Backend client
