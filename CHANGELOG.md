@@ -8,6 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
+- Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - Optional second Jev call that checks each reply, off by default (#133).
 - Escalation to Qwen3-4B when the small model's intent confidence is low, off by default (#134).

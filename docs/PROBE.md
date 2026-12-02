@@ -44,7 +44,7 @@ The standard error is about 0.2 to 0.3 points at 4,000 runs and 0.5 at 2,000. So
 
 ## Live escalation (token confidence for now)
 
-The gateway can already escalate a message from the small model to the large one when the small model looks unsure (`confidence.py`, README "Escalation"). It is off by default. Today the score is token confidence: the joint probability of the intent label's tokens, from vLLM's logprobs. These are raw probabilities, before the JSON schema constrains the output, as vLLM returns them by default. The probe would replace that score only if it passes the gate below. The 0.5 threshold is a placeholder until the escalation curve on dev data picks one.
+The gateway can already escalate a message from the small model to the large one when the small model looks unsure (`confidence.py`, README "Escalation"). It is off by default. Today the score is token confidence: the joint probability of the intent label's tokens, from vLLM's logprobs. These are raw probabilities, before the JSON schema constrains the output, as vLLM returns them by default. The probe would replace that score only if it passes the gate below. The gateway has a place for it: `APP_ESCALATION_SIGNAL=probe` (or `POST /v1/operator/escalation` at run time) uses a scorer that implements `EscalationScorer` (`confidence.py`: `async score(message, reply) -> float | None`, low means unsure) and is given to `Gateway.install_probe_scorer`. No scorer is installed yet; the probe scorer PR adds one, and until then the `probe` signal is refused. The 0.5 threshold is a placeholder until the escalation curve on dev data picks one.
 
 ## Collecting the dev data
 

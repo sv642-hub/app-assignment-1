@@ -207,7 +207,7 @@ components:
     style: stretch
     items:
       - built: Offline gate CLI
-      - built: "Escalation to 4B on token confidence, off by default"
+      - built: "Escalation to 4B on token confidence, off by default; signal is a run-time setting"
       - built: Intent-token ModelLens extractor
       - built: Real Qwen layer-0 smoke
       - todo: Layer-14 dev activations

@@ -60,7 +60,8 @@ AUTH_FAILURE_REASONS = ("operator_disabled", "missing_or_wrong_token")
 # escalated: the large model's reply was used. shadow: escalation is off, so
 # the small reply was kept. large_unusable, no_time, large_failed and
 # large_format_failed: the large model could not be used, so the small reply
-# was kept.
+# was kept. score_failed: the probe signal is on but gave no score (it raised,
+# timed out or is not installed), so the small reply was kept.
 ESCALATION_OUTCOMES = (
     "escalated",
     "shadow",
@@ -68,6 +69,7 @@ ESCALATION_OUTCOMES = (
     "no_time",
     "large_failed",
     "large_format_failed",
+    "score_failed",
 )
 
 

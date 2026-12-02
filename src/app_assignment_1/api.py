@@ -31,6 +31,8 @@ from app_assignment_1.schemas import (
     BackendName,
     ChatRequest,
     ChatResponse,
+    EscalationRequest,
+    EscalationState,
     FaultRequest,
     HealthResponse,
     JevBreakerStatus,
@@ -47,6 +49,7 @@ from app_assignment_1.service import (
     DeadlineExceeded,
     Gateway,
     LastUsableBackend,
+    NoProbeScorer,
     NotAMock,
     ReleaseNotSaved,
     ReleaseSaveUnknown,
@@ -447,6 +450,35 @@ def create_app(
             raise HTTPException(503, UNKNOWN_SAVE) from None
         except ReleasesNotLoaded:
             raise HTTPException(503, NOT_LOADED) from None
+
+    @app.get(
+        "/v1/operator/escalation",
+        response_model=EscalationState,
+        dependencies=[Depends(require_operator)],
+    )
+    async def get_escalation(request: Request) -> EscalationState:
+        """The escalation signal and thresholds now in force."""
+        gateway: Gateway = request.app.state.gateway
+        return gateway.escalation_state()
+
+    @app.post(
+        "/v1/operator/escalation",
+        response_model=EscalationState,
+        dependencies=[Depends(require_operator)],
+        responses={409: {"description": "No probe scorer is installed"}},
+    )
+    async def set_escalation(
+        payload: EscalationRequest, request: Request
+    ) -> EscalationState:
+        """Pick the escalation signal (`off`, `token_confidence` or `probe`)
+        without a restart, and optionally its threshold. Lost on restart."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.set_escalation(payload)
+        except NoProbeScorer:
+            raise HTTPException(
+                409, "No probe scorer is installed, so the probe signal can't be used"
+            ) from None
 
     @app.post(
         "/v1/faults",
