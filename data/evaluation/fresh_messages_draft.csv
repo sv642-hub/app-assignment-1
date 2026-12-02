@@ -1,0 +1,301 @@
+message_id,text,intent,case_type,difficulty,generator_model
+fresh-001,My new debit card just came in the mail; how do I switch it on?,activate_my_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-002,Where in the mobile app do I enter the digits to activate my plastic card?,activate_my_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-003,"I have the envelope with my physical card right here, please walk me through turning it on.",activate_my_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-004,Activate card now,activate_my_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-005,How old does someone need to be before they can open a standard checking account here?,age_limit,in_scope,standard,Gemini 4 Hydrogen
+fresh-006,My younger brother is seventeen and wants to sign up; does he meet your minimum age requirement?,age_limit,in_scope,standard,Gemini 4 Hydrogen
+fresh-007,Is there an age cutoff for opening a personal banking profile with your app?,age_limit,in_scope,standard,Gemini 4 Hydrogen
+fresh-008,"Can a minor hold an account under your eligibility rules, or is eighteen strictly required?",age_limit,in_scope,challenging,Gemini 4 Hydrogen
+fresh-009,Every time I try adding my card to Apple Wallet it rejects the verification step.,apple_pay_or_google_pay,in_scope,standard,Gemini 4 Hydrogen
+fresh-010,Does this bank support tap-to-pay through Google Pay on Android phones?,apple_pay_or_google_pay,in_scope,standard,Gemini 4 Hydrogen
+fresh-011,My phone wallet keeps saying this issuer isn't eligible when I scan my card.,apple_pay_or_google_pay,in_scope,standard,Gemini 4 Hydrogen
+fresh-012,I switched to a new iPhone yesterday and re-enrolling my card in the digital wallet keeps timing out after the SMS code.,apple_pay_or_google_pay,in_scope,challenging,Gemini 4 Hydrogen
+fresh-013,Which cash machines can I use around town without running into compatibility issues?,atm_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-014,Can I pull out cash at any Mastercard-branded ATM when I travel abroad?,atm_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-015,Does my card work at supermarket and airport ATMs as well as regular bank machines?,atm_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-016,"Are there partner cashpoints I should stick to, or does your card work across every bank's machines?",atm_support,in_scope,challenging,Gemini 4 Hydrogen
+fresh-017,Can I configure my balance to reload automatically whenever it dips under fifty dollars?,automatic_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-018,How do recurring auto-reload rules work if my linked funding card expires?,automatic_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-019,Where do I turn on automatic top-up so my account never drops to zero?,automatic_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-020,My balance fell below my usual cushion twice this week without pulling funds on its own; where is that toggle?,automatic_top_up,in_scope,challenging,Gemini 4 Hydrogen
+fresh-021,I wired money from my credit union yesterday morning and my balance figure still hasn't moved.,balance_not_updated_after_bank_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-022,"My external bank shows the outgoing transfer settled hours ago, yet my available balance here is unchanged.",balance_not_updated_after_bank_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-023,Why hasn't the incoming ACH deposit I initiated on Monday reflected in my total yet?,balance_not_updated_after_bank_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-024,"Sender got a completed confirmation at 9 AM for a wire into this account, still showing zero change on my end.",balance_not_updated_after_bank_transfer,in_scope,challenging,Gemini 4 Hydrogen
+fresh-025,I deposited a paper check two days ago and my account total still looks the same.,balance_not_updated_after_cheque_or_cash_deposit,in_scope,standard,Gemini 4 Hydrogen
+fresh-026,"Put three hundred in bills into the deposit machine an hour ago, why isn't it reflected in my balance?",balance_not_updated_after_cheque_or_cash_deposit,in_scope,standard,Gemini 4 Hydrogen
+fresh-027,Cash deposit missing from balance,balance_not_updated_after_cheque_or_cash_deposit,in_scope,challenging,Gemini 4 Hydrogen
+fresh-028,The app refuses to let me save my contractor's IBAN as a new payee.,beneficiary_not_allowed,in_scope,standard,Gemini 4 Hydrogen
+fresh-029,Why am I blocked from adding an international recipient to my payee list?,beneficiary_not_allowed,in_scope,standard,Gemini 4 Hydrogen
+fresh-030,"Every time I enter my landlord's routing details to register them as a recipient, a restriction notice stops me.",beneficiary_not_allowed,in_scope,challenging,Gemini 4 Hydrogen
+fresh-031,I accidentally typed the wrong amount on a bank transfer five minutes ago; can we stop it?,cancel_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-032,Is there a way to recall a scheduled outgoing payment before it leaves my account?,cancel_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-033,Wrong recipient selected just now—abort that outgoing wire immediately if it hasn't cleared!,cancel_transfer,in_scope,challenging,Gemini 4 Hydrogen
+fresh-034,My debit card hits its expiration date next month; do you send a renewal automatically?,card_about_to_expire,in_scope,standard,Gemini 4 Hydrogen
+fresh-035,The expiry on the front of my card is coming up soon and I need to know how replacement works.,card_about_to_expire,in_scope,standard,Gemini 4 Hydrogen
+fresh-036,My card expires in three weeks—do I have to pay a fee to renew an expiring card?,card_about_to_expire,in_scope,standard,Gemini 4 Hydrogen
+fresh-037,"With my card valid only through the end of this month and a long trip starting Friday, how early can a renewal be issued?",card_about_to_expire,in_scope,challenging,Gemini 4 Hydrogen
+fresh-038,A local grocery chain refused to take my card at the register; do some stores block it?,card_acceptance,in_scope,standard,Gemini 4 Hydrogen
+fresh-039,Which types of merchants or car rental agencies typically won't accept this prepaid debit card?,card_acceptance,in_scope,standard,Gemini 4 Hydrogen
+fresh-040,Why did an airline booking portal reject my card brand at checkout before even asking for a PIN or 3D Secure?,card_acceptance,in_scope,challenging,Gemini 4 Hydrogen
+fresh-041,It has been eight business days since I requested my card and my mailbox is still empty.,card_arrival,in_scope,standard,Gemini 4 Hydrogen
+fresh-042,Can you check whether my mailed debit card has been dispatched yet? I still don't have it.,card_arrival,in_scope,standard,Gemini 4 Hydrogen
+fresh-043,Everyone in my household got their mail today except my replacement card envelope.,card_arrival,in_scope,standard,Gemini 4 Hydrogen
+fresh-044,No card in post yet,card_arrival,in_scope,challenging,Gemini 4 Hydrogen
+fresh-045,"If I request a standard plastic card this afternoon, how many days should shipping take?",card_delivery_estimate,in_scope,standard,Gemini 4 Hydrogen
+fresh-046,What is the typical mailing timeframe for express versus regular card delivery?,card_delivery_estimate,in_scope,standard,Gemini 4 Hydrogen
+fresh-047,Roughly how long does printing and postal transit usually take before a newly ordered card reaches a rural address?,card_delivery_estimate,in_scope,challenging,Gemini 4 Hydrogen
+fresh-048,I picked up a blank retail card in person and want to attach it to my profile.,card_linking,in_scope,standard,Gemini 4 Hydrogen
+fresh-049,How do I pair an external bank card with my wallet inside the app?,card_linking,in_scope,standard,Gemini 4 Hydrogen
+fresh-050,The barcode scanner won't recognize the card I'm trying to connect to my account—can I type the token manually?,card_linking,in_scope,challenging,Gemini 4 Hydrogen
+fresh-051,My physical card suddenly stopped responding at terminals even though my balance is healthy.,card_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-052,Neither the chip reader nor the magnetic stripe on my card seems to register anywhere today.,card_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-053,"Why is my card completely dead when I try to use it, without showing any freeze toggle on?",card_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-054,Card dead at every machine,card_not_working,in_scope,challenging,Gemini 4 Hydrogen
+fresh-055,Why did a two-dollar surcharge appear alongside my coffee shop card purchase?,card_payment_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-056,I paid for train tickets by debit card and noticed an unexpected processing fee deducted right after.,card_payment_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-057,Are weekend or merchant card payments supposed to carry a percentage fee on top of the bill?,card_payment_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-058,My statement shows a separate service levy tagged onto a routine point-of-sale swipe at a pharmacy even though the cashier charged flat price.,card_payment_fee_charged,in_scope,challenging,Gemini 4 Hydrogen
+fresh-059,There is a charge from an online electronics store on my card history that I never authorized.,card_payment_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-060,Who is 'NORTHBAY DIGITAL' on my card activity? I didn't buy anything from them.,card_payment_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-061,I spotted a forty-eight dollar card purchase from yesterday in a city I haven't visited.,card_payment_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-062,Unknown $63 merchant debit from Tuesday,card_payment_not_recognised,in_scope,challenging,Gemini 4 Hydrogen
+fresh-063,I paid a hotel bill in euros with my card and the dollar conversion looks much worse than your quoted rate.,card_payment_wrong_exchange_rate,in_scope,standard,Gemini 4 Hydrogen
+fresh-064,Why did my Tokyo restaurant card swipe convert at a five percent markup?,card_payment_wrong_exchange_rate,in_scope,standard,Gemini 4 Hydrogen
+fresh-065,Compare the interbank rate on May 4 with what my debit card actually billed me in yen at checkout—something is off.,card_payment_wrong_exchange_rate,in_scope,challenging,Gemini 4 Hydrogen
+fresh-066,The cash machine outside the train station pulled my card inside and never spat it back out.,card_swallowed,in_scope,standard,Gemini 4 Hydrogen
+fresh-067,An ATM timed out and retained my debit card; what should I do right now?,card_swallowed,in_scope,standard,Gemini 4 Hydrogen
+fresh-068,Machine kept my plastic,card_swallowed,in_scope,challenging,Gemini 4 Hydrogen
+fresh-069,Why was I billed three dollars just for taking forty dollars out of an ATM?,cash_withdrawal_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-070,"I thought cash withdrawals were free, so why did an ATM fee hit my ledger?",cash_withdrawal_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-071,How much is the commission after I pass my monthly free cash withdrawal allowance?,cash_withdrawal_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-072,Taking out two hundred in bills yesterday triggered an extra deduction on top of the cash amount.,cash_withdrawal_charge,in_scope,challenging,Gemini 4 Hydrogen
+fresh-073,My log shows a hundred-dollar ATM withdrawal at 2 AM while my wallet was sitting on my nightstand.,cash_withdrawal_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-074,"I never took cash out in Newark last week, yet there is a cash machine debit on my statement.",cash_withdrawal_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-075,Someone pulled cash from an ATM on my account yesterday afternoon—I only ever pay by contactless.,cash_withdrawal_not_recognised,in_scope,challenging,Gemini 4 Hydrogen
+fresh-076,How can I pick a different four-digit PIN for my debit card?,change_pin,in_scope,standard,Gemini 4 Hydrogen
+fresh-077,"Can I update my card's PIN inside the app, or do I have to visit a cash machine?",change_pin,in_scope,standard,Gemini 4 Hydrogen
+fresh-078,I want to change my card PIN to a different four-digit code before traveling.,change_pin,in_scope,standard,Gemini 4 Hydrogen
+fresh-079,I entered my card number on a sketchy pop-up site and I'm worried scammers have my details now.,compromised_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-080,My data breach monitor alerted me that my card digits leaked online—please secure my account.,compromised_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-081,A merchant I bought from last month just emailed saying their payment database was hacked.,compromised_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-082,"Nothing missing yet, still have the plastic in my pocket, but a shady cashier photographed the front and back.",compromised_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-083,"Tapping my card at the subway turnstile does nothing, though inserting the chip still goes through.",contactless_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-084,Why won't NFC tap-to-pay register on my card anymore?,contactless_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-085,My contactless payment fails at checkout while chip-and-PIN still works fine.,contactless_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-086,Do you allow residents of Canada or Portugal to sign up for an account?,country_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-087,I'm moving to Singapore next month and want to know which nations you currently serve.,country_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-088,Which countries are eligible to open and use your banking service?,country_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-089,My card was declined at a bookstore checkout even though I have plenty of money.,declined_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-090,Why did my online checkout payment fail with a 'do not honor' message?,declined_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-091,Tried paying for dinner twice tonight and the terminal rejected my card both times.,declined_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-092,"The card itself isn't broken and worked an hour earlier, yet a supermarket POS terminal just flashed declined for $32.",declined_card_payment,in_scope,challenging,Gemini 4 Hydrogen
+fresh-093,The bank machine refused to dispense cash when I tried pulling out sixty dollars.,declined_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-094,Why did two different ATMs decline my withdrawal request this morning?,declined_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-095,"Card buys groceries fine, plenty of funds available, yet the cashpoint blocks me whenever I ask for notes.",declined_cash_withdrawal,in_scope,challenging,Gemini 4 Hydrogen
+fresh-096,I hit send on a bank transfer to my sister and it immediately came back declined.,declined_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-097,Why was my outgoing wire blocked at submission when the recipient details are valid?,declined_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-098,Twice now my attempt to send rent via bank transfer got turned down right as I confirmed with biometrics.,declined_transfer,in_scope,challenging,Gemini 4 Hydrogen
+fresh-099,An unfamiliar gym company pulled a monthly direct debit from my checking balance.,direct_debit_payment_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-100,I never signed a mandate for this utility direct debit—how do I dispute it?,direct_debit_payment_not_recognised,in_scope,standard,Gemini 4 Hydrogen
+fresh-101,Recurring ACH auto-draft from 'CLEARLINE ASSUR' showed up today; I didn't authorize any mandate with them.,direct_debit_payment_not_recognised,in_scope,challenging,Gemini 4 Hydrogen
+fresh-102,How many single-use virtual cards am I allowed to generate in a twenty-four-hour period?,disposable_card_limits,in_scope,standard,Gemini 4 Hydrogen
+fresh-103,Is there a spending cap on each disposable one-time card number?,disposable_card_limits,in_scope,standard,Gemini 4 Hydrogen
+fresh-104,"Before paying a hefty hotel deposit using a burn-after-use virtual card, what is the ceiling per card and per day?",disposable_card_limits,in_scope,challenging,Gemini 4 Hydrogen
+fresh-105,I just moved to a new apartment and need to update my residential mailing address.,edit_personal_details,in_scope,standard,Gemini 4 Hydrogen
+fresh-106,How do I change my legal last name on the account after getting married?,edit_personal_details,in_scope,standard,Gemini 4 Hydrogen
+fresh-107,My phone number changed yesterday; where do I edit my profile contact info?,edit_personal_details,in_scope,standard,Gemini 4 Hydrogen
+fresh-108,Typo in my date of birth on my customer profile needs correcting before tax forms go out.,edit_personal_details,in_scope,challenging,Gemini 4 Hydrogen
+fresh-109,Do you charge a fee when I convert dollars into British pounds inside the app?,exchange_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-110,Why was a small commission deducted when I swapped euros to Swiss francs on Saturday?,exchange_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-111,What is the monthly free allowance before currency conversion fees kick in?,exchange_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-112,Swapping currencies after Friday market close triggered an unexpected percentage markup—how does your FX fee tier work?,exchange_charge,in_scope,challenging,Gemini 4 Hydrogen
+fresh-113,What rate are you currently offering if I convert US dollars to Japanese yen?,exchange_rate,in_scope,standard,Gemini 4 Hydrogen
+fresh-114,Do you use the mid-market spot rate or a daily fixed benchmark for FX quotes?,exchange_rate,in_scope,standard,Gemini 4 Hydrogen
+fresh-115,Where can I preview today's live conversion quote before confirming a swap?,exchange_rate,in_scope,standard,Gemini 4 Hydrogen
+fresh-116,How closely does the quote displayed on your currency screen track wholesale FX benchmarks during volatile mornings?,exchange_rate,in_scope,challenging,Gemini 4 Hydrogen
+fresh-117,Walk me through converting part of my dollar balance into euros inside the mobile app.,exchange_via_app,in_scope,standard,Gemini 4 Hydrogen
+fresh-118,Which tab lets me swap between my currency pockets right from my phone?,exchange_via_app,in_scope,standard,Gemini 4 Hydrogen
+fresh-119,How do I exchange my GBP balance to CAD using the app before my trip?,exchange_via_app,in_scope,standard,Gemini 4 Hydrogen
+fresh-120,Why is there an unexplained five-dollar line item on my monthly statement?,extra_charge_on_statement,in_scope,standard,Gemini 4 Hydrogen
+fresh-121,My statement total has a small extra deduction I didn't see on any receipt.,extra_charge_on_statement,in_scope,standard,Gemini 4 Hydrogen
+fresh-122,Can you explain the additional miscellaneous charge listed at the bottom of my statement?,extra_charge_on_statement,in_scope,standard,Gemini 4 Hydrogen
+fresh-123,"The restaurant receipt says $42.00 flat, I paid cash tip, yet my monthly statement shows a separate $4.50 tacked on.",extra_charge_on_statement,in_scope,challenging,Gemini 4 Hydrogen
+fresh-124,My bank transfer failed with an error notice and the money bounced back to my balance.,failed_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-125,Why did the wire I sent to my landlord fail to go through this morning?,failed_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-126,I tried sending two hundred dollars to a friend's checking account and the status changed to failed.,failed_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-127,Transfer rejected mid-flight,failed_transfer,in_scope,challenging,Gemini 4 Hydrogen
+fresh-128,Can I open a balance pocket in Mexican pesos or Polish zloty?,fiat_currency_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-129,Which national currencies can I hold and spend directly inside this account?,fiat_currency_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-130,Do you support holding Korean won as an in-app wallet currency?,fiat_currency_support,in_scope,standard,Gemini 4 Hydrogen
+fresh-131,How do I generate a one-time virtual card that expires right after checkout?,get_disposable_virtual_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-132,I'm buying from an unfamiliar website and want a single-use disposable card number.,get_disposable_virtual_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-133,Where is the button to spin up a self-destructing card number for one online purchase only?,get_disposable_virtual_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-134,Right now I only see a virtual card in my app—is it possible to get a real plastic card too?,get_physical_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-135,Do basic accounts include a physical debit card I can carry in my wallet?,get_physical_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-136,"I've been paying strictly with Apple Pay since opening the account, how do I obtain an actual physical card?",get_physical_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-137,Can I keep a second physical debit card linked to the same checking balance as a backup?,getting_spare_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-138,I want an extra card to leave in my travel bag in case my primary one goes missing.,getting_spare_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-139,"Already have one working plastic card, how many spare physical backups can I attach to this exact account?",getting_spare_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-140,How do I create a reusable virtual card in the app for my online subscriptions?,getting_virtual_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-141,I don't want to wait for mail; can I set up a digital card right now?,getting_virtual_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-142,Where do I tap to issue a regular virtual debit card for online shopping?,getting_virtual_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-143,Need a permanent digital-only card number for recurring SaaS bills without ordering plastic.,getting_virtual_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-144,My wallet slipped out of my coat pocket on the bus and my debit card is gone.,lost_or_stolen_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-145,Someone pickpocketed my bag at the market and took my bank card—lock it right away!,lost_or_stolen_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-146,I tore my apartment apart and cannot locate my physical card anywhere.,lost_or_stolen_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-147,Left my purse in a rideshare twenty minutes ago; driver isn't answering and my debit card is inside.,lost_or_stolen_card,in_scope,challenging,Gemini 4 Hydrogen
+fresh-148,My smartphone was stolen at a concert and your banking app is installed on it.,lost_or_stolen_phone,in_scope,standard,Gemini 4 Hydrogen
+fresh-149,I misplaced my iPhone with my digital wallet on it—how do I revoke app access from a laptop?,lost_or_stolen_phone,in_scope,standard,Gemini 4 Hydrogen
+fresh-150,I lost my phone on the subway and need to lock down my mobile banking session remotely.,lost_or_stolen_phone,in_scope,standard,Gemini 4 Hydrogen
+fresh-151,Please help me place an order to have a physical card shipped to my home address.,order_physical_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-152,Where do I pick the card color and submit my shipping order for a new plastic card?,order_physical_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-153,I'm ready to order my first physical debit card—how do I submit the request?,order_physical_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-154,I forgot the six-digit passcode to unlock the banking app on my phone.,passcode_forgotten,in_scope,standard,Gemini 4 Hydrogen
+fresh-155,How do I reset my app login code? I can't remember what I set last month.,passcode_forgotten,in_scope,standard,Gemini 4 Hydrogen
+fresh-156,Locked out of signing into the app because my usual passcode isn't working.,passcode_forgotten,in_scope,standard,Gemini 4 Hydrogen
+fresh-157,Forgot app login PIN,passcode_forgotten,in_scope,challenging,Gemini 4 Hydrogen
+fresh-158,A hotel authorization from check-in is still sitting as pending three days after I checked out.,pending_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-159,Why is my online grocery card purchase marked pending since Friday?,pending_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-160,How long does a pending debit card hold at a gas pump take to clear?,pending_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-161,"The merchant says they already cancelled my order, yet the card charge remains greyed out as pending and holds my funds.",pending_card_payment,in_scope,challenging,Gemini 4 Hydrogen
+fresh-162,I took cash out of an ATM yesterday and the withdrawal still reads pending in my feed.,pending_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-163,Why hasn't Saturday's cash machine withdrawal finalized out of pending status yet?,pending_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-164,My ATM cash withdrawal from two days ago is still listed as pending.,pending_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-165,I added funds to my account via debit card an hour ago and the top-up is still stuck on pending.,pending_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-166,How long can a pending account reload stay in processing before the money settles?,pending_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-167,My card top-up from this morning is still showing pending in the app.,pending_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-168,I sent money to a colleague this morning and the transfer status still says pending.,pending_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-169,Why has my outgoing bank wire been sitting in pending review since yesterday afternoon?,pending_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-170,When will a pending transfer initiated on a bank holiday finish processing?,pending_transfer,in_scope,standard,Gemini 4 Hydrogen
+fresh-171,Transfer still in queue,pending_transfer,in_scope,challenging,Gemini 4 Hydrogen
+fresh-172,I entered the wrong PIN three times at a grocery store and now my card PIN is blocked.,pin_blocked,in_scope,standard,Gemini 4 Hydrogen
+fresh-173,How do I unblock my card's PIN after too many incorrect tries at the ATM?,pin_blocked,in_scope,standard,Gemini 4 Hydrogen
+fresh-174,PIN locked out,pin_blocked,in_scope,challenging,Gemini 4 Hydrogen
+fresh-175,What routing and account numbers should I give my employer for direct deposit?,receiving_money,in_scope,standard,Gemini 4 Hydrogen
+fresh-176,How can a client in Germany wire euros straight into my account?,receiving_money,in_scope,standard,Gemini 4 Hydrogen
+fresh-177,Where do I find my IBAN and BIC details so someone can pay me?,receiving_money,in_scope,standard,Gemini 4 Hydrogen
+fresh-178,A friend wants to reimburse me for concert tickets from an overseas bank; which exact beneficiary instructions do they need?,receiving_money,in_scope,challenging,Gemini 4 Hydrogen
+fresh-179,The airline confirmed my ticket refund nine days ago and it still hasn't appeared in my account.,refund_not_showing_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-180,"I returned a jacket last week and got the store's refund receipt, yet my balance hasn't received the credit.",refund_not_showing_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-181,Why is a merchant refund taking over a week to show up in my transaction list?,refund_not_showing_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-182,"Merchant emailed an ARN credit confirmation six business days back for a cancelled order, but my ledger still shows nothing.",refund_not_showing_up,in_scope,challenging,Gemini 4 Hydrogen
+fresh-183,A concert was cancelled and the organizer refuses to answer emails; how do I file a chargeback?,request_refund,in_scope,standard,Gemini 4 Hydrogen
+fresh-184,I paid for software that never worked and want to open a refund dispute through you.,request_refund,in_scope,standard,Gemini 4 Hydrogen
+fresh-185,What documents do I need to submit to ask for my money back on an undelivered order?,request_refund,in_scope,standard,Gemini 4 Hydrogen
+fresh-186,"Bought a train pass by card, merchant went unresponsive after cancelling service—how do I formally claim a refund?",request_refund,in_scope,challenging,Gemini 4 Hydrogen
+fresh-187,A card payment I made at a cafe yesterday disappeared and the money went back into my balance—why was it reverted?,reverted_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-188,Why did my online clothing payment reverse back to my account this morning?,reverted_card_payment,in_scope,standard,Gemini 4 Hydrogen
+fresh-189,"The merchant says they settled my order, yet my feed shows the card transaction flipped back as a reversal.",reverted_card_payment,in_scope,challenging,Gemini 4 Hydrogen
+fresh-190,Can I fund my account using an American Express card in Canadian dollars?,supported_cards_and_currencies,in_scope,standard,Gemini 4 Hydrogen
+fresh-191,Which debit card networks and billing currencies are accepted for adding money?,supported_cards_and_currencies,in_scope,standard,Gemini 4 Hydrogen
+fresh-192,Do you accept Mastercard prepaid cards issued in Brazil when topping up?,supported_cards_and_currencies,in_scope,standard,Gemini 4 Hydrogen
+fresh-193,Are Discover cards and Australian dollars supported for adding funds to my wallet?,supported_cards_and_currencies,in_scope,standard,Gemini 4 Hydrogen
+fresh-194,I no longer need this banking profile and would like to close my account permanently.,terminate_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-195,What steps do I need to take before shutting down my checking account for good?,terminate_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-196,How do I delete my account completely and confirm there are no remaining balances?,terminate_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-197,Closing my account today,terminate_account,in_scope,challenging,Gemini 4 Hydrogen
+fresh-198,Is there any fee when I fund my account via domestic bank transfer?,top_up_by_bank_transfer_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-199,Will sending money in by SWIFT wire cost me an incoming processing charge?,top_up_by_bank_transfer_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-200,Do you charge any fee when I top up my balance by bank transfer?,top_up_by_bank_transfer_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-201,Why did adding funds with my credit card incur a small surcharge?,top_up_by_card_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-202,Do you charge a fee when I top up my balance using an external debit card?,top_up_by_card_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-203,How much is the fee for topping up with a commercial Visa card?,top_up_by_card_charge,in_scope,standard,Gemini 4 Hydrogen
+fresh-204,Can I add money to my account by mailing in a paper check or handing cash at a store?,top_up_by_cash_or_cheque,in_scope,standard,Gemini 4 Hydrogen
+fresh-205,Do you support mobile check capture or retail cash reload locations?,top_up_by_cash_or_cheque,in_scope,standard,Gemini 4 Hydrogen
+fresh-206,Is there a way to deposit physical cash or a check into my account?,top_up_by_cash_or_cheque,in_scope,standard,Gemini 4 Hydrogen
+fresh-207,My attempt to load two hundred dollars from my Visa card failed with an error screen.,top_up_failed,in_scope,standard,Gemini 4 Hydrogen
+fresh-208,Why does adding money via Apple Pay keep failing even though my other bank has funds?,top_up_failed,in_scope,standard,Gemini 4 Hydrogen
+fresh-209,"Every time I try topping up my balance today, the reload fails right after 3D Secure.",top_up_failed,in_scope,standard,Gemini 4 Hydrogen
+fresh-210,Reload unsuccessful three times,top_up_failed,in_scope,challenging,Gemini 4 Hydrogen
+fresh-211,What is the maximum amount I can add to my account in a single day by card?,top_up_limits,in_scope,standard,Gemini 4 Hydrogen
+fresh-212,Is there an annual cap on how much money I can deposit into my wallet?,top_up_limits,in_scope,standard,Gemini 4 Hydrogen
+fresh-213,I need to load five thousand dollars before booking flights tomorrow—will I hit a daily or monthly reload ceiling?,top_up_limits,in_scope,challenging,Gemini 4 Hydrogen
+fresh-214,My account reload appeared briefly and then reversed right back to my external card.,top_up_reverted,in_scope,standard,Gemini 4 Hydrogen
+fresh-215,Why was yesterday's card top-up automatically undone and sent back to the source bank?,top_up_reverted,in_scope,standard,Gemini 4 Hydrogen
+fresh-216,My recent top-up was reverted and returned to my funding debit card—why did that happen?,top_up_reverted,in_scope,standard,Gemini 4 Hydrogen
+fresh-217,How do I load money into my account using another bank's debit card?,topping_up_by_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-218,Walk me through adding funds with my credit card inside the app.,topping_up_by_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-219,Where do I enter my external Visa details to pull money into this wallet?,topping_up_by_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-220,Can I top up my balance immediately using a Visa debit card?,topping_up_by_card,in_scope,standard,Gemini 4 Hydrogen
+fresh-221,"The coffee shop terminal timed out once, and now I see two identical charges for one latte.",transaction_charged_twice,in_scope,standard,Gemini 4 Hydrogen
+fresh-222,I was billed twice for the exact same train ticket purchase on Tuesday.,transaction_charged_twice,in_scope,standard,Gemini 4 Hydrogen
+fresh-223,My account shows duplicate deductions of $37.50 at the same minute for a single grocery order.,transaction_charged_twice,in_scope,standard,Gemini 4 Hydrogen
+fresh-224,Double billed Tuesday,transaction_charged_twice,in_scope,challenging,Gemini 4 Hydrogen
+fresh-225,Why did sending money to an overseas bank cost me a seven-dollar transfer fee?,transfer_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-226,I thought standard bank transfers were free—why was a commission taken from my wire?,transfer_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-227,How much do you charge for an international SWIFT transfer?,transfer_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-228,Why was a fee added when I sent euros to a bank in France?,transfer_fee_charged,in_scope,standard,Gemini 4 Hydrogen
+fresh-229,How do I move money from my regular checking bank into this account?,transfer_into_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-230,Can I pull savings over from an external bank account via ACH?,transfer_into_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-231,What is the easiest way to transfer funds from my other bank into my new balance here?,transfer_into_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-232,I want to move savings over from my primary credit union—what steps do I follow?,transfer_into_account,in_scope,standard,Gemini 4 Hydrogen
+fresh-233,I sent rent money three days ago and my landlord says it still hasn't hit their bank.,transfer_not_received_by_recipient,in_scope,standard,Gemini 4 Hydrogen
+fresh-234,"My app marks the transfer completed, yet the payee insists they never got the funds.",transfer_not_received_by_recipient,in_scope,standard,Gemini 4 Hydrogen
+fresh-235,Where did my wire go? The recipient checked with their bank and nothing arrived.,transfer_not_received_by_recipient,in_scope,standard,Gemini 4 Hydrogen
+fresh-236,"Outgoing payment left my ledger on May 2 as settled, but my supplier's finance team still sees zero deposit.",transfer_not_received_by_recipient,in_scope,challenging,Gemini 4 Hydrogen
+fresh-237,How many hours or business days does a domestic bank transfer usually take to arrive?,transfer_timing,in_scope,standard,Gemini 4 Hydrogen
+fresh-238,"If I wire funds to Europe on a Friday afternoon, when should the recipient expect them?",transfer_timing,in_scope,standard,Gemini 4 Hydrogen
+fresh-239,Are transfers between two users on your platform instant?,transfer_timing,in_scope,standard,Gemini 4 Hydrogen
+fresh-240,How long does a standard bank transfer take if I send it in the evening?,transfer_timing,in_scope,standard,Gemini 4 Hydrogen
+fresh-241,The ID verification camera keeps rejecting my passport photo even in bright daylight.,unable_to_verify_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-242,My selfie check failed three times in a row and now the verification screen won't advance.,unable_to_verify_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-243,I uploaded my driver's license twice and the app still says identity verification failed.,unable_to_verify_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-244,"Passport scan fails every time because of glare on the hologram, leaving my verification stuck.",unable_to_verify_identity,in_scope,challenging,Gemini 4 Hydrogen
+fresh-245,Which forms of government ID are accepted when I complete the identity check?,verify_my_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-246,Where in settings do I start the KYC identity verification process for a new account?,verify_my_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-247,Can I verify my identity using a national residence permit instead of a passport?,verify_my_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-248,My onboarding checklist asks for identity confirmation before I can unlock transfers—what documents and steps are needed?,verify_my_identity,in_scope,challenging,Gemini 4 Hydrogen
+fresh-249,Your compliance team asked me for proof of where my large deposit came from—what should I upload?,verify_source_of_funds,in_scope,standard,Gemini 4 Hydrogen
+fresh-250,Do paystubs or a house sale contract work for verifying my source of funds?,verify_source_of_funds,in_scope,standard,Gemini 4 Hydrogen
+fresh-251,Will tax returns work as documentation to verify my source of funds?,verify_source_of_funds,in_scope,standard,Gemini 4 Hydrogen
+fresh-252,The app is asking for a four-digit verification code from my bank statement to confirm my card top-up.,verify_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-253,How do I verify a newly added debit card so I can lift my reload restriction?,verify_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-254,Where do I enter the temporary test-charge code to verify my card top-up?,verify_top_up,in_scope,standard,Gemini 4 Hydrogen
+fresh-255,My virtual debit card keeps failing on online checkouts even though it shows active in the app.,virtual_card_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-256,Why won't my digital card number go through on any e-commerce site today?,virtual_card_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-257,My virtual card is not working for online purchases right now.,virtual_card_not_working,in_scope,standard,Gemini 4 Hydrogen
+fresh-258,Do you issue Visa cards or Mastercard cards for personal accounts?,visa_or_mastercard,in_scope,standard,Gemini 4 Hydrogen
+fresh-259,"When opening an account here, do customers get a choice of card network or is only one issued?",visa_or_mastercard,in_scope,standard,Gemini 4 Hydrogen
+fresh-260,Which card network logo—Visa or Mastercard—do your debit cards use?,visa_or_mastercard,in_scope,standard,Gemini 4 Hydrogen
+fresh-261,Why do I have to upload a photo of my passport just to use a basic checking app?,why_verify_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-262,What is the reason behind asking for a selfie and ID document during signup?,why_verify_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-263,Why do you require government ID verification when I already confirmed my phone and email?,why_verify_identity,in_scope,standard,Gemini 4 Hydrogen
+fresh-264,"I requested two hundred dollars at an ATM, it debited two hundred, but only dispensed one hundred eighty.",wrong_amount_of_cash_received,in_scope,standard,Gemini 4 Hydrogen
+fresh-265,The cash machine shorted me by twenty bucks on a hundred-dollar withdrawal.,wrong_amount_of_cash_received,in_scope,standard,Gemini 4 Hydrogen
+fresh-266,I got fewer banknotes from the ATM than the receipt and my account ledger say I withdrew.,wrong_amount_of_cash_received,in_scope,standard,Gemini 4 Hydrogen
+fresh-267,ATM dispensed three twenties instead of five on a $100 withdrawal while deducting the full hundred from my balance.,wrong_amount_of_cash_received,in_scope,challenging,Gemini 4 Hydrogen
+fresh-268,I pulled out euros from an ATM in Rome and the conversion rate applied was terrible compared to your app rate.,wrong_exchange_rate_for_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-269,Why did my foreign ATM cash withdrawal calculate at an off-market exchange rate?,wrong_exchange_rate_for_cash_withdrawal,in_scope,standard,Gemini 4 Hydrogen
+fresh-270,"Withdrew 200 CHF at a Zurich cashpoint choosing local currency, yet my dollar deduction used a much worse FX rate than listed.",wrong_exchange_rate_for_cash_withdrawal,in_scope,challenging,Gemini 4 Hydrogen
+fresh-271,"Hi, I need help with something on my account.",unknown,vague,standard,Gemini 4 Hydrogen
+fresh-272,Can someone look into an issue I noticed earlier today?,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-273,It didn't work when I tried it just now.,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-274,Hello? I have a quick question before I do anything else.,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-275,Something looks wrong on my screen and I'm not sure what to click.,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-276,"Please fix the problem from yesterday, thanks.",unknown,vague,standard,Gemini 4 Hydrogen
+fresh-277,Is there any update on my request?,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-278,Why is it showing an error message?,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-279,"Help please, urgent!",unknown,vague,standard,Gemini 4 Hydrogen
+fresh-280,I'm confused about how this works on my phone.,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-281,Can we check my recent activity? Something feels off.,unknown,vague,standard,Gemini 4 Hydrogen
+fresh-282,"Not sure what happened, can an agent assist me?",unknown,vague,standard,Gemini 4 Hydrogen
+fresh-283,"My card or transfer thing is acting weird again—either it's pending, declined, or there's a fee, can you just check?",unknown,vague,challenging,Gemini 4 Hydrogen
+fresh-284,I tapped into the app after getting back from abroad and half the stuff in my wallet looks strange.,unknown,vague,challenging,Gemini 4 Hydrogen
+fresh-285,Money issue from Tuesday—please sort it out.,unknown,vague,challenging,Gemini 4 Hydrogen
+fresh-286,What is a simple recipe for homemade tomato basil soup?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-287,Can you tell me whether it will rain in Chicago tomorrow afternoon?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-288,How do I fix a squeaky hinge on my wooden bedroom door?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-289,Who won the NBA finals back in 2016?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-290,Write a short Python function to sort a list of dates.,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-291,What time does the Smithsonian Air and Space Museum close on Sundays?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-292,Recommend three mystery novels set in Scotland.,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-293,Why do my basil leaves keep turning yellow on the windowsill?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-294,How many tablespoons are in three-quarters of a cup?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-295,Translate 'where is the nearest pharmacy' into Japanese.,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-296,What are the main causes of battery drain on an older laptop?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-297,Can you explain the rules of offside in soccer?,unknown,off_topic,standard,Gemini 4 Hydrogen
+fresh-298,My graphics card isn't working after the latest driver update and my monitor stays blank—should I reseat it?,unknown,off_topic,challenging,Gemini 4 Hydrogen
+fresh-299,What is the best time to transfer buses at Union Station if my train gets delayed by ten minutes?,unknown,off_topic,challenging,Gemini 4 Hydrogen
+fresh-300,I lost my public library card last week and want to know if they waive the replacement fee for students.,unknown,off_topic,challenging,Gemini 4 Hydrogen

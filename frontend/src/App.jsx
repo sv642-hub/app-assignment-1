@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { GatewayError, getHealth, sendChat } from "./api.js";
+import ChaosView from "./components/ChaosView.jsx";
 import ChatView, { DRAFT_KEY, TURNS_KEY, readSavedDraft, readSavedTurns, writeSaved } from "./components/ChatView.jsx";
+import DeploymentsView from "./components/DeploymentsView.jsx";
 import HealthView from "./components/HealthView.jsx";
+import JevView from "./components/JevView.jsx";
+import MetricsView from "./components/MetricsView.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 
 export const HEALTH_POLL_MS = 5000;
-const VIEWS = ["chat", "health"];
+const VIEWS = ["chat", "health", "chaos", "jev", "metrics", "deployments"];
 
 function viewFromHash() {
   const view = window.location.hash.replace(/^#\/?/, "");
@@ -82,6 +86,10 @@ export default function App() {
     setTurns((current) => current.map((t) => (t.id === id ? { ...t, ...update } : t)));
   }, []);
 
+  const rate = useCallback((id, rating) => {
+    setTurns((current) => current.map((t) => (t.id === id ? { ...t, rating } : t)));
+  }, []);
+
   const go = (next) => {
     window.location.hash = next === "chat" ? "" : `/${next}`;
     setView(next);
@@ -102,7 +110,15 @@ export default function App() {
       />
       <main className="main">
         {view === "chat" ? (
-          <ChatView turns={turns} message={draft} setMessage={setDraft} onSend={send} />
+          <ChatView turns={turns} message={draft} setMessage={setDraft} onSend={send} onRate={rate} />
+        ) : view === "chaos" ? (
+          <ChaosView health={health} />
+        ) : view === "jev" ? (
+          <JevView health={health} error={healthError} />
+        ) : view === "deployments" ? (
+          <DeploymentsView health={health} error={healthError} />
+        ) : view === "metrics" ? (
+          <MetricsView />
         ) : (
           <HealthView health={health} error={healthError} />
         )}

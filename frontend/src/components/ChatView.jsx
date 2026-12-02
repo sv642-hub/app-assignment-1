@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { sendFeedback } from "../api.js";
 import Logo from "./Logo.jsx";
 
 export const EXAMPLES = [
@@ -51,6 +52,7 @@ export function readSavedDraft() {
 
 function validTurn(t) {
   if (!t || typeof t !== "object" || !Number.isSafeInteger(t.id) || t.id < 0 || typeof t.message !== "string") return false;
+  if (t.rating != null && t.rating !== "up" && t.rating !== "down") return false;
   if (t.status === "pending") return true;
   if (t.status === "error") return typeof t.error === "string";
   if (t.status !== "done") return false;
@@ -70,7 +72,9 @@ function validTurn(t) {
     trace.format_errors.every((error) => typeof error === "string") &&
     (trace.fallback_reason == null || typeof trace.fallback_reason === "string") &&
     (trace.controller_action == null || typeof trace.controller_action === "string") &&
-    (trace.confidence == null || typeof trace.confidence === "number")
+    (trace.confidence == null || typeof trace.confidence === "number") &&
+    (trace.model == null || typeof trace.model === "string") &&
+    (trace.latency_ms == null || typeof trace.latency_ms === "number")
   );
 }
 
@@ -94,11 +98,43 @@ const TOPICS = [
   "the wrong amount of cash received",
 ];
 
+const ROUTERS = { mock_jev: "Jev (mock)", jev: "Jev", rule_router: "Keyword rules" };
+
+const timeText = (ms) => (typeof ms === "number" ? `${Math.round(ms)} ms` : "not recorded");
+
+// The workflow in one line: who routed, which route, which model, the check.
+function ReplyPath({ trace }) {
+  const steps = [
+    ["Router", ROUTERS[trace.router] ?? trace.router],
+    ["Route", trace.route],
+    ["Model", trace.model ?? "not recorded"],
+    ["Check", `format ${trace.format_check}`],
+  ];
+  return (
+    <div>
+      <ol className="path" aria-label="How this reply was made">
+        {steps.map(([name, value]) => (
+          <li key={name} className={name === "Check" && trace.format_check === "failed" ? "path-bad" : undefined}>
+            <span className="path-name">{name}</span>
+            <span className="mono">{value}</span>
+          </li>
+        ))}
+      </ol>
+      <p className="muted note">
+        Answered in {timeText(trace.latency_ms)}
+        {trace.mocked ? ", from a mock model with a simulated delay." : "."}
+      </p>
+    </div>
+  );
+}
+
 function detailRows(result) {
   const t = result.trace;
   return [
     ["Intent", result.intent],
     ["Route", t.route],
+    ["Model", t.model ?? "not recorded"],
+    ["Time", timeText(t.latency_ms)],
     ["Routing source", t.router],
     ["Reply source", t.reply_source],
     ["Format check", t.format_errors.length ? `${t.format_check} (${t.format_errors.join(", ")})` : t.format_check],
@@ -109,19 +145,62 @@ function detailRows(result) {
   ];
 }
 
-function Reply({ result }) {
+// Thumbs up or down on one reply. Only the rating goes to the gateway. It is
+// kept in the turn, so a refresh shows what was chosen. A click on the chosen
+// thumb again does nothing; the other thumb changes the rating.
+function Feedback({ id, rating, onRate }) {
+  const [error, setError] = useState(false);
+  const rate = async (next) => {
+    if (next === rating) return;
+    setError(false);
+    try {
+      await sendFeedback(id, next);
+      onRate(next);
+    } catch {
+      setError(true);
+    }
+  };
+  return (
+    <span className="feedback" role="group" aria-label="Was this reply helpful?">
+      {[
+        ["up", "👍", "Helpful"],
+        ["down", "👎", "Not helpful"],
+      ].map(([value, icon, label]) => (
+        <button
+          key={value}
+          type="button"
+          className={`link-button thumb${rating === value ? " thumb-on" : ""}`}
+          aria-label={label}
+          aria-pressed={rating === value}
+          onClick={() => rate(value)}
+        >
+          {icon}
+        </button>
+      ))}
+      {error && (
+        <span className="error" role="alert">
+          Couldn't save that. Try again.
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Reply({ result, rating, onRate }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="reply">
       <p>{result.reply}</p>
       <div className="chips">
         <span className={`chip route-${result.trace.route}`}>{result.trace.route}</span>
+        <Feedback id={result.id} rating={rating} onRate={onRate} />
         <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? "Hide details" : "Show details"}
         </button>
       </div>
       {open && (
         <div className="details">
+          <ReplyPath trace={result.trace} />
           {result.policy_facts.length > 0 && (
             <div>
               <h2 className="details-heading">Grounded in policy card</h2>
@@ -153,7 +232,7 @@ function Reply({ result }) {
   );
 }
 
-function Turn({ turn }) {
+function Turn({ turn, onRate }) {
   return (
     <div className="turn">
       <div className="bubble">{turn.message}</div>
@@ -166,14 +245,14 @@ function Turn({ turn }) {
               {turn.error}
             </p>
           )}
-          {turn.status === "done" && <Reply result={turn.result} />}
+          {turn.status === "done" && <Reply result={turn.result} rating={turn.rating} onRate={(r) => onRate(turn.id, r)} />}
         </div>
       </div>
     </div>
   );
 }
 
-export default function ChatView({ turns, message, setMessage, onSend }) {
+export default function ChatView({ turns, message, setMessage, onSend, onRate = () => {} }) {
   const endRef = useRef(null);
   const busy = turns.some((t) => t.status === "pending");
   const canSend = !busy && message.trim().length > 0;
@@ -216,7 +295,7 @@ export default function ChatView({ turns, message, setMessage, onSend }) {
             </div>
           )}
           {turns.map((turn) => (
-            <Turn key={turn.id} turn={turn} />
+            <Turn key={turn.id} turn={turn} onRate={onRate} />
           ))}
           <div ref={endRef} />
         </div>

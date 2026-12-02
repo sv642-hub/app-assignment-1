@@ -61,6 +61,39 @@ export const operatorHeldHealth = {
   ],
 };
 
+const VERSIONS = ["base", "v2-faster", "v2-bad-format", "v2-outage", "v2-label-swap"];
+
+export const rolledBackHealth = {
+  ...healthyHealth,
+  releases: [
+    { name: "qwen3-1.7b", version: "base", status: "rolled_back", rollback_target: null, watched_samples: 0, watch_samples: 20, since: "2026-11-23T14:31:05Z", versions: VERSIONS },
+    { name: "qwen3-4b", version: "v2-faster", status: "watching", rollback_target: "base", watched_samples: 7, watch_samples: 20, since: "2026-11-23T14:30:00Z", versions: VERSIONS },
+  ],
+  release_history: [
+    { at: "2026-11-23T14:30:00Z", backend: "qwen3-4b", action: "deployed", version: "v2-faster", from_version: "base", rollback_target: "base", actor: "operator", reason: "faster demo" },
+    { at: "2026-11-23T14:31:00Z", backend: "qwen3-1.7b", action: "deployed", version: "v2-bad-format", from_version: "base", rollback_target: "base", actor: "operator", reason: "bad release demo" },
+    { at: "2026-11-23T14:31:05Z", backend: "qwen3-1.7b", action: "rolled_back", version: "base", from_version: "v2-bad-format", rollback_target: null, actor: "controller", reason: "format failure rate 100% over last 5 calls" },
+  ],
+  interventions: [
+    { at: "2026-11-23T14:31:05Z", backend: "qwen3-1.7b", action: "rolled_back", reason: "back to base; format failure rate 100% over last 5 calls" },
+  ],
+};
+
+// The small model runs a canary on 10% of its requests; an earlier one
+// stopped itself. Canary events keep the model's version in `version`.
+export const canaryHealth = {
+  ...healthyHealth,
+  releases: [
+    { name: "qwen3-1.7b", version: "base", status: "stable", rollback_target: null, canary: "v2-faster", canary_percent: 10, watched_samples: 0, watch_samples: 20, since: "2026-11-30T15:00:00Z", versions: VERSIONS },
+    { name: "qwen3-4b", version: "base", status: "stable", rollback_target: null, canary: null, canary_percent: 0, watched_samples: 0, watch_samples: 20, since: "2026-11-30T14:00:00Z", versions: VERSIONS },
+  ],
+  release_history: [
+    { at: "2026-11-30T14:00:00Z", backend: "qwen3-1.7b", action: "canary_set", version: "base", from_version: null, rollback_target: null, actor: "operator", reason: "try the bad format build", canary: "v2-bad-format", canary_percent: 20 },
+    { at: "2026-11-30T14:05:00Z", backend: "qwen3-1.7b", action: "canary_stopped", version: "base", from_version: null, rollback_target: null, actor: "controller", reason: "canary v2-bad-format failing", canary: null, canary_percent: 0 },
+    { at: "2026-11-30T15:00:00Z", backend: "qwen3-1.7b", action: "canary_set", version: "base", from_version: null, rollback_target: null, actor: "operator", reason: "try the faster build", canary: "v2-faster", canary_percent: 10 },
+  ],
+};
+
 export const outageHealth = {
   ...healthyHealth,
   status: "degraded",
@@ -146,8 +179,9 @@ function json(body, status = 200) {
 }
 
 // A fetch stub that answers health and chat calls and records chat bodies.
-export function fakeGateway({ health = healthyHealth, chat = () => json(lostCardReply) } = {}) {
+export function fakeGateway({ health = healthyHealth, chat = () => json(lostCardReply), feedback } = {}) {
   const sent = [];
+  const rated = [];
   const fetch = (url, options = {}) => {
     if (url === "/v1/health") return json(health);
     if (url === "/v1/chat") {
@@ -155,7 +189,13 @@ export function fakeGateway({ health = healthyHealth, chat = () => json(lostCard
       sent.push(body);
       return chat(body);
     }
+    const match = /^\/v1\/requests\/([^/]+)\/feedback$/.exec(url);
+    if (match) {
+      const body = JSON.parse(options.body);
+      rated.push({ id: match[1], ...body });
+      return feedback ? feedback(body) : json({ id: match[1], rating: body.rating });
+    }
     return json({ detail: "Not Found" }, 404);
   };
-  return { fetch, sent, json };
+  return { fetch, sent, rated, json };
 }

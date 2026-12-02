@@ -38,26 +38,27 @@ components:
     tag: ":8080"
     owner: Pavlos
     items:
-      - built: Caddy; the one published port
-      - built: / goes to the React app; /v1 and /docs go to the gateway
+      - built: Caddy, the one port; routes / and /v1
+      - built: HTTPS on 80 and 443
 
   frontend:
     title: frontend
     owner: "Verness: Deployments, Jev · Jackson: Chaos mode"
     items:
       - built: React (Vite) build served by Caddy
-      - built: Chat (the Playground)
-      - built: "Health: per-model window, Jev breaker, semantic monitor, recent requests, usage, chaos walkthrough"
-      - todo: Deployments and Jev screens
-      - todo: Chaos mode screen
+      - built: Chat with thumbs up/down
+      - built: "Health: per-model window, Jev summary, interventions, recent requests, usage, chaos walkthrough"
+      - built: "Jev screen: mode, breaker, usage, intent agreement"
+      - built: Deployments screen
+      - built: Chaos mode screen (mocks)
 
   api_routes:
     title: API routes
     owner: Verness
     items:
-      - built: "POST /v1/chat, GET /v1/requests/{id}, GET /v1/health (recent requests, usage), /docs"
+      - built: "POST /v1/chat, /v1/requests/{id} and its /feedback, GET /v1/health, /docs"
       - built: GET /metrics, internal (not via Caddy)
-      - built: Operator token; disable or enable a model
+      - built: Operator token; disable or enable a model; model and canary releases
 
   router_client:
     title: Router client
@@ -70,35 +71,35 @@ components:
 
   canary_splitter:
     title: Canary splitter
-    owner: null
+    owner: Jackson
     items:
-      - todo: Prompt and config version by traffic share
-      - todo: Release state from Postgres
+      - built: A share of one model's traffic
+      - built: Stops a failing canary itself
+      - todo: Prompt version, with real Qwen
 
   backend_client:
     title: Backend client
     owner: "Verness · Yanzhen: vLLM client"
     items:
-      - built: "Fallback with budgets; both down: 503"
+      - built: "Fallback; 6 s a call, 45 s total"
       - built: vLLM client with error codes
       - simulated: "Default: mocks"
-      - todo: First live run in the app
+      - built: Live runs on real Qwen (Dec 2)
 
   format_validation:
     title: Format validation
     owner: "Verness · Yanzhen: constrained JSON"
     items:
-      - built: Allowed label, reply present, no unfilled slots
+      - built: Replies from approved cards; model text discarded
       - simulated: Schema check on mock replies
-      - built: Label check against 78 labels
+      - built: "78 labels; schema and check: own card's facts"
 
   fault_hooks:
     title: Fault injection hooks
     owner: Pavlos
     items:
       - built: Outage, bad format and label swap, by Compose override
-      - todo: Bad prompt
-      - built: "POST /v1/faults, and /faults/jev for mock Jev"
+      - built: "POST /v1/faults adds hang, slow and bad prompt; /faults/jev for mock Jev"
 
   jev_intent:
     title: Jev intent question
@@ -114,8 +115,8 @@ components:
     items:
       - built: Format and failed-call rate
       - built: "Jev agreement: mock-mock, real-real"
-      - built: Rate vs. a set baseline
-      - todo: Baseline from dev data
+      - built: Dev baseline tool and threshold
+      - built: "Baseline measured on live dev data: 0.38"
 
   controller:
     title: Controller
@@ -125,7 +126,7 @@ components:
       - built: Disables a model, traffic moves
       - built: Interventions in Postgres
       - built: Semantic actions (off)
-      - todo: Roll back
+      - built: Rolls back a failing new release
 
   prometheus:
     title: prometheus
@@ -133,11 +134,11 @@ components:
     owner: Sebastian
     items:
       - built: Scrapes the gateway; no published port
-      - built: Requests, latency, errors, Jev fallbacks, controller
-      - built: Semantic disagreement and coverage
-      - built: Jev tokens and estimated cost
+      - built: Request, error and controller metrics
+      - built: Semantic and model cost metrics
       - built: Alert rules, tested with promtool
-      - todo: vLLM targets; Qwen cost
+      - built: Grafana viewer dashboards
+      - todo: vLLM targets
 
   postgres:
     title: postgres
@@ -147,18 +148,23 @@ components:
       - built: "Requests, interventions and Jev assessments; survive a restart"
       - built: "All requests kept, with settings version and route order; export"
       - built: Versioned SQL migrations at startup; no published port
-      - todo: Reload monitor state, controller state, release history
+      - built: Monitor windows and cooldowns reload after a restart
+      - built: Backup and restore scripts
+      - built: Release history; reloaded after a restart
       - simulated: "Tests and native runs: memory store, resets on restart"
 
   configuration:
     title: Configuration and versioned files
     owner: "Verness: label file · Pavlos: secrets, URLs"
     items:
-      - built: Pydantic Settings, private env file, thresholds; no secrets in Git or the image
+      - built: Pydantic Settings and private env files
+      - built: "Metrics catalog: targets and definitions, tested against alerts and docs"
       - simulated: 10 intents and 10 policy cards
       - built: One 78-label file; replies only for the 10 carded intents
       - built: Jev key and model, vLLM URLs and key, operator token
-      - todo: Prompt versions and rollback target; data/ splits and fresh set
+      - simulated: Release versions and rollback target (mock settings)
+      - built: Prompt version on live traces
+      - todo: Freeze reviewed fresh set
 
   vllm_small:
     title: vllm-small · Qwen3-1.7B
@@ -193,16 +199,19 @@ components:
       - simulated: "Default: routing call is a local JSON mock"
       - built: "TypeSafe client, used when APP_JEV_MODE=real: httpx, jev-1.14.0"
       - built: "B6 live check script: 300 of 300 calls answered on Jetstream2"
-      - todo: First live run in the app
+      - built: Live for testers; smoke test passes
+      - built: Optional 2nd call on the reply, off by default
 
   probe:
     title: Probe (stretch, offline)
     owner: Jackson
     style: stretch
     items:
-      - built: Skeleton and gate check
-      - todo: Load Qwen3-1.7B outside vLLM; real activations
-      - todo: Gate run a week after the GPU host and dev split
+      - built: "Escalation to 4B on token confidence, off by default; signal is a run-time setting"
+      - built: Intent-token ModelLens extractor
+      - built: "Offline gate passed: AUROC 0.981 vs 0.681"
+      - built: "Probe as an escalation signal (off by default)"
+      - todo: "Scoring server on the GPU (not yet run)"
 
   ci:
     title: CI smoke tests (GitHub Actions)
@@ -211,74 +220,83 @@ components:
       - built: pytest, ruff, mypy, frontend tests and Compose smoke on every push
       - built: Routing, Jev failure, fallback, neither backend available
       - built: Architecture diagram matches docs/architecture.yaml
+      - built: deploy.sh with automatic rollback
       - built: Prometheus reports the gateway target up
-      - todo: Probe smoke test (stretch)
+      - built: Gitleaks history scan on every push
+      - built: Gateway and proxy images published to ghcr.io, then smoke-tested
+      - built: Mocked probe smoke test
 
   chaos:
-    title: Chaos scenarios (about 20)
+    title: Chaos scenarios (33)
     owner: "Pavlos · Jackson: screen"
     items:
       - built: "Three faults by hand: outage, bad format, label swap"
-      - built: Tester walkthrough for outage and bad format
-      - built: "Live demo script: all three faults in one run, times printed per run (docs/CHAOS_DEMO.md)"
-      - todo: About 20 scenarios; detection and recovery times over many runs; false interventions
+      - built: "Demo script (docs/CHAOS_DEMO.md); tester walkthrough"
+      - built: "Scenarios A-E (20), measured on a local stack (mocks)"
+      - built: Run API and timed runs (mocks)
+      - built: "F and G (8) in measure_recovery.py; run in tests only, not on a stack yet"
+      - built: "H1-H4 on the real models (Dec 2)"
 
   evaluation:
     title: Offline evaluation harness
     owner: "Pavlos: runner · Yanzhen: accuracy · Eric: dev split · everyone: data"
     items:
-      - todo: Official test set primary; fresh set as a check
-      - todo: Baselines and the oracle router
-      - todo: 300 messages, 150 grades; split not agreed
-      - todo: Banking77 development split
+      - built: Runner over the official test set or any CSV
+      - built: Small, large, gateway, oracle, escalation sweep
+      - built: Real-model test and dev results (Nov 29)
+      - built: "Dev split via gateway, real models (Dec 2)"
+      - todo: Fresh set, 300 messages; split not agreed
+      - built: Banking77 dev split (seeded, 20% per intent)
+      - built: "Jev route-order run (Nov 29): small effect"
 
   reports:
     title: Reports and artifacts
     owner: null
     items:
-      - todo: Pass/fail, routes, timings and version IDs saved by CI
+      - built: Pass/fail, routes, timings and version IDs saved by CI
       - todo: Evaluation reports
 
 layout:
-  size: [2000, 1630]
+  size: [2000, 1722]
 
   # Dashed hosts, solid groups and the testing band, drawn behind the boxes.
   areas:
-    - {at: [22, 1345, 1956, 270], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
-    - {at: [270, 150, 1075, 1170], style: host, title: Jetstream2 CPU instance, note: "Compose runs proxy, gateway, postgres and prometheus: 4 of 6 planned services · host: Pavlos"}
+    - {at: [22, 1345, 1956, 357], style: band, title: Testing and evaluation, note: "Smoke tests prove the parts connect; correctness and probe accuracy need offline evaluation"}
+    - {at: [270, 150, 1075, 1170], style: host, title: Jetstream2 CPU instance, note: "Compose runs all 6 services: proxy, gateway, postgres, prometheus, grafana and a one-off setup job · starts at boot · host: Pavlos"}
     - {at: [1395, 150, 420, 640], style: host, title: Jetstream2 GPU instance, note: "A100X-20C · Pavlos"}
-    - {at: [605, 190, 715, 565], style: group, title: gateway, note: "FastAPI · :8000 · monitor state in memory · owner: Verness"}
-    - {at: [605, 800, 715, 265], style: group, title: monitor, note: "Runs inside the gateway for now · owner: Sebastian"}
+    - {at: [605, 190, 715, 565], style: group, title: gateway, note: "FastAPI · :8000 · monitor state in memory, saved to Postgres · owner: Verness"}
+    - {at: [605, 800, 715, 285], style: group, title: monitor, note: "Runs inside the gateway for now · owner: Sebastian"}
 
   boxes:
     browser: [30, 190, 215, 120]
     team_app: [30, 340, 215, 110]
     proxy: [300, 190, 270, 135]
-    frontend: [300, 345, 270, 285]
+    frontend: [300, 345, 270, 305]
     api_routes: [620, 240, 340, 180]
     router_client: [965, 240, 340, 180]
     canary_splitter: [620, 425, 340, 150]
     backend_client: [965, 425, 340, 150]
     format_validation: [620, 585, 340, 160]
     fault_hooks: [965, 585, 340, 160]
-    jev_intent: [620, 850, 225, 205]
-    semantic_monitor: [855, 850, 225, 205]
-    controller: [1090, 850, 225, 205]
+    jev_intent: [620, 850, 225, 222]
+    semantic_monitor: [855, 850, 225, 244]
+    controller: [1090, 850, 225, 222]
     prometheus: [300, 690, 270, 265]
-    postgres: [300, 970, 270, 320]
-    configuration: [620, 1110, 685, 190]
+    postgres: [300, 962, 270, 373]
+    configuration: [620, 1100, 685, 240]
     vllm_small: [1420, 225, 370, 145]
     vllm_large: [1420, 385, 370, 145]
     model_volume: [1420, 545, 370, 105]
-    jev_api: [1420, 840, 370, 190]
-    probe: [1420, 1080, 370, 190]
-    ci: [45, 1395, 465, 205]
-    chaos: [530, 1395, 465, 200]
-    evaluation: [1015, 1395, 460, 200]
+    jev_api: [1420, 840, 370, 230]
+    probe: [1420, 1080, 370, 230]
+    ci: [45, 1395, 465, 292]
+    chaos: [530, 1395, 465, 225]
+    evaluation: [1015, 1395, 460, 250]
     reports: [1495, 1395, 455, 200]
 
   notes:
     - {at: [1420, 672, 370], color: red, text: "One GPU host: once the gateway uses it, if it fails, both backends fail and the gateway returns 503."}
+    - {at: [1420, 752, 370], text: "Starts both servers at boot, in order."}
 
   # kind: live (works today), planned, async, control or probe.
   arrows:
@@ -295,8 +313,8 @@ layout:
     - {kind: live, points: [[605, 655], [435, 655], [435, 690]], label: scrape /metrics, label_at: [520, 645]}
     - {kind: live, points: [[605, 1020], [570, 1020]]}
     - {kind: live, points: [[605, 735], [587, 735], [587, 1020], [570, 1020]]}
-    - {kind: planned, points: [[980, 1110], [980, 1065]]}
-    - {kind: planned, points: [[1150, 1300], [1150, 1395]], label: datasets in data/, label_at: [1218, 1335]}
+    - {kind: planned, points: [[980, 1100], [980, 1085]]}
+    - {kind: planned, points: [[1150, 1312], [1150, 1395]], label: datasets in data/, label_at: [1218, 1335]}
     - {kind: planned, points: [[1790, 600], [1805, 600], [1805, 295], [1790, 295]]}
     - {kind: planned, points: [[1805, 455], [1790, 455]]}
     - {kind: probe, points: [[1790, 625], [1850, 625], [1850, 1175], [1790, 1175]], label: same weights, label_at: [1905, 900]}

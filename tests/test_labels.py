@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from app_assignment_1.config import Settings
 from app_assignment_1.intents import load_intents
 from app_assignment_1.labels import UNKNOWN, load_labels
+from app_assignment_1.no_match import UNKNOWN_REPLY
 from app_assignment_1.router import MockJevRouter
 from app_assignment_1.schemas import BackendConfig, BackendReply
 from app_assignment_1.service import UNCARDED_REPLY, Gateway
@@ -96,14 +97,20 @@ def test_uncarded_intent_gets_the_fixed_reply(generated):
     assert result.trace.format_check == "passed"
 
 
-def test_uncarded_intent_with_policy_facts_fails_format_check():
+def test_uncarded_intent_drops_its_policy_facts():
+    # Nothing the model wrote is shown for an uncarded intent, so leftover facts
+    # are dropped instead of failing the whole reply (#109 test-set run).
     result = chat_with(
-        BackendReply(intent="age_limit", reply="", policy_facts=["Invented fact."])
+        BackendReply(
+            intent="age_limit", reply="Ignored text.", policy_facts=["Invented fact."]
+        )
     )
-    assert result.intent == UNKNOWN
+    assert result.intent == "age_limit"
+    assert result.reply == UNCARDED_REPLY
     assert result.policy_facts == []
-    assert result.trace.reply_source == "format_fallback"
-    assert result.trace.format_errors == ["uncarded_policy_facts"]
+    assert result.trace.reply_source == "unsupported_topic"
+    assert result.trace.format_check == "passed"
+    assert result.trace.format_errors == []
 
 
 def test_unknown_with_policy_facts_fails_format_check():
@@ -122,14 +129,51 @@ def test_unknown_without_policy_facts_still_passes():
     result = chat_with(
         BackendReply(intent=UNKNOWN, reply="Please describe it.", policy_facts=[])
     )
-    assert result.reply == "Please describe it."
+    # The model's own text is never shown: the gateway's fixed reply is.
+    assert result.reply == UNKNOWN_REPLY
     assert result.trace.reply_source == "no_match"
     assert result.trace.format_check == "passed"
 
 
-def test_empty_reply_for_a_carded_intent_still_fails():
-    result = chat_with(BackendReply(intent="card_arrival", reply="", policy_facts=[]))
-    assert result.trace.format_errors == ["empty_reply"]
+@pytest.mark.parametrize("empty", ["", "   "])
+def test_unknown_with_an_empty_reply_gets_the_no_match_reply(empty):
+    # The small model did this on 304 of 3,080 messages in the #109 run.
+    result = chat_with(BackendReply(intent=UNKNOWN, reply=empty, policy_facts=[]))
+    assert result.intent == UNKNOWN
+    assert result.reply == UNKNOWN_REPLY
+    assert result.policy_facts == []
+    assert result.trace.reply_source == "no_match"
+    assert result.trace.format_check == "passed"
+
+
+def test_unknown_with_an_empty_reply_and_facts_still_fails():
+    result = chat_with(
+        BackendReply(intent=UNKNOWN, reply="", policy_facts=["Invented."])
+    )
+    assert result.trace.format_check == "failed"
+    assert "unknown_policy_facts" in result.trace.format_errors
+
+
+@pytest.mark.parametrize("generated", ["", "x" * 4001, "Hi {customer_name}."])
+def test_bad_text_for_a_carded_intent_passes_on_its_facts(generated):
+    # The model's text is never shown: the reply is built from the card, so
+    # only the facts decide the format check (#126 review).
+    fact = "DemoBank standard cards arrive within 5 business days."
+    result = chat_with(
+        BackendReply(intent="card_arrival", reply=generated, policy_facts=[fact])
+    )
+    assert result.intent == "card_arrival"
+    assert result.reply == f"For this fictional DemoBank scenario: {fact}"
+    assert result.trace.format_check == "passed"
+    assert result.trace.format_errors == []
+
+
+@pytest.mark.parametrize("generated", ["x" * 4001, "Hi {customer_name}."])
+def test_bad_text_for_unknown_gets_the_no_match_reply(generated):
+    result = chat_with(BackendReply(intent=UNKNOWN, reply=generated, policy_facts=[]))
+    assert result.reply == UNKNOWN_REPLY
+    assert result.trace.reply_source == "no_match"
+    assert result.trace.format_check == "passed"
 
 
 @pytest.mark.parametrize("path", ["env/.env.example", "env/.env.production.example"])

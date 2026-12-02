@@ -16,6 +16,8 @@ wheels/
 !.env.example
 !.env.production.example
 env/postgres.env
+env/grafana.env
+env/deploy.env
 env/gpu.env
 
 # Test / coverage / type-check artifacts
@@ -46,5 +48,15 @@ CLAUDE.local.md
 # Run logs stay local; summaries go into PR comments or docs by hand.
 live-checks/
 
+# Downloaded evaluation data (scripts/run_eval.py)
+data/cache/
+# Eval runs with --save-completion hold reply text; name them *completions*.jsonl
+*completions*.jsonl
+
 # Analysis exports (scripts/export_analysis.py)
 exports/
+
+# results/ is tracked (see results/README.md), except files that hold reply
+# text: the reply check's replies file (scripts/evaluate_jev_order.py
+# generate-replies) must never be committed.
+results/replies*.jsonl

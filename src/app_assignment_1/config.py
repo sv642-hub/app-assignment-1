@@ -5,12 +5,16 @@ import json
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from psycopg.conninfo import conninfo_to_dict
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app_assignment_1.schemas import BackendName, EscalationSignal
+
+NonNegativeFinite = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 # The throwaway password in env/compose.defaults.env. It is public, so a
 # staging or production gateway refuses to start with it.
@@ -20,6 +24,8 @@ PUBLIC_DEMO_OPERATOR_TOKEN = "chaos-demo-token-not-for-deployment"
 
 
 class Settings(BaseSettings):
+    """Every gateway setting, read from `APP_` variables and checked at startup."""
+
     model_config = SettingsConfigDict(
         env_prefix="APP_",
         env_file=(".env", "env/.env"),
@@ -33,6 +39,8 @@ class Settings(BaseSettings):
     labels_path: Path = Path("config/labels.json")
     policy_cards_path: Path = Path("config/policy_cards.json")
     backends_path: Path = Path("config/backends.json")
+    # Versions an operator can deploy to each model (releases.py).
+    releases_path: Path = Path("config/releases.json")
     request_store_limit: int = Field(default=1000, ge=1, le=100000)
     # Postgres keeps every request by default, for analysis. Set a number to
     # keep only the newest ones. The memory store uses request_store_limit.
@@ -42,7 +50,16 @@ class Settings(BaseSettings):
     @classmethod
     def blank_limit_keeps_everything(cls, value: object) -> object:
         # Uncommenting the template line and leaving it blank means "no limit".
+        """Treat a blank request-history limit as no limit."""
         return None if isinstance(value, str) and not value.strip() else value
+
+    # Optional accounting rates. An unset rate leaves the estimate unavailable.
+    qwen_input_price_per_million_usd: dict[BackendName, NonNegativeFinite] = Field(
+        default_factory=dict
+    )
+    qwen_output_price_per_million_usd: dict[BackendName, NonNegativeFinite] = Field(
+        default_factory=dict
+    )
 
     jev_timeout_seconds: float = Field(default=2, gt=0, le=30)
     rule_router_complex_min_words: int = Field(default=20, ge=1, le=2000)
@@ -50,6 +67,11 @@ class Settings(BaseSettings):
     monitor_min_samples: int = Field(default=5, ge=1, le=1000)
     monitor_failure_threshold: float = Field(default=0.5, gt=0, le=1)
     controller_cooldown_seconds: float = Field(default=60, gt=0, le=3600)
+    # Calls a newly deployed release is watched for. Until then, crossing the
+    # failure threshold rolls the release back instead of disabling the model.
+    # Never fewer than monitor_min_samples, or a release would be confirmed
+    # before the controller can judge it.
+    release_watch_samples: int = Field(default=20, ge=1, le=10000)
     # Semantic monitor (semantic.py). Placeholders until set from dev data.
     semantic_window: int = Field(default=50, ge=1, le=10000)
     semantic_min_samples: int = Field(default=10, ge=1, le=10000)
@@ -84,6 +106,14 @@ class Settings(BaseSettings):
     jev_input_price_per_million_usd: float | None = Field(
         default=None, ge=0, allow_inf_nan=False
     )
+    # The second Jev call, after the model answers: Jev sees the message and the
+    # reply and answers the route and intent questions again, plus whether the
+    # reply fits. One extra Jev call per request, so it is off by default. It
+    # runs after the reply is built and never delays the customer.
+    jev_reply_check_enabled: bool = False
+    jev_reply_check_timeout_seconds: float = Field(default=10, gt=0, le=60)
+    # Second calls running at once; more are skipped, not queued.
+    jev_reply_check_max_in_flight: int = Field(default=8, ge=1, le=1000)
     jev_breaker_failures: int = Field(default=5, ge=1, le=1000)
     jev_breaker_cooldown_seconds: float = Field(default=30, gt=0, le=3600)
     # Bearer token for the operator routes (auth.py). Unset, empty or blank:
@@ -96,11 +126,87 @@ class Settings(BaseSettings):
     # The key both vLLM servers require (VLLM_API_KEY in env/gpu.env), sent as a
     # bearer token. Server-side secret: set it only in the real env file.
     vllm_api_key: SecretStr | None = None
+    # Escalation (confidence.py): when the small model's reply passes the
+    # format check but its intent confidence is below the threshold, the
+    # large model answers too and its reply is used if it passes the format
+    # check. Off by default, and the team has not chosen a threshold. On the
+    # dev split (2026-11-29, README "Results on the real models") real scores
+    # sit near 1: 0.5 escalates 1% of messages, 0.99 escalates 22% for +4.4
+    # points and 0.999 escalates 31% for +5.6. The score and would-be
+    # escalations are still reported with it off.
+    escalation_enabled: bool = False
+    escalation_threshold: float = Field(default=0.5, ge=0, le=1)
+    # Which score picks the messages to escalate: off, token_confidence, or
+    # probe (a scorer installed with Gateway.install_probe_scorer; the linear
+    # probe, docs/PROBE.md). Unset means token_confidence when
+    # escalation_enabled is true and off otherwise. An operator can change it
+    # while the gateway runs (POST /v1/operator/escalation). The probe has its
+    # own threshold because its scores are not on the token-confidence scale.
+    escalation_signal: EscalationSignal | None = None
+    escalation_probe_threshold: float = Field(default=0.5, ge=0, le=1)
+    # The probe's weights (scripts/probe_live_fit.py export) and the vLLM
+    # pooling server that returns the activations (compose.gpu-probe.yml), on
+    # the GPU host's private IP, with the same key as the other vLLM servers.
+    # Set the URL and the real gateway installs the probe scorer, so the
+    # escalation signal can be `probe`. When APP_ESCALATION_PROBE_THRESHOLD is
+    # left unset, the weights file's threshold is used.
+    probe_weights_path: Path = Path("config/probe.json")
+    probe_base_url: AnyHttpUrl | None = None
+    probe_served_model: str = Field(default="qwen3-1.7b-probe", min_length=1)
+    # Longest wait for one probe score; the request's own limit also applies.
+    probe_timeout_seconds: float = Field(default=1.0, gt=0, le=10)
     request_deadline_seconds: float = Field(default=45, gt=0, le=600)
     alternate_reserve_seconds: float = Field(default=15, gt=0, le=600)
+    # Longest one call to a model may take while the other model could still
+    # answer. Real medians are 0.37 s (small) and 0.85 s (large), so 6 s is
+    # several times the slowest healthy reply; a hung model costs the customer
+    # this long, not the whole first-attempt budget.
+    attempt_timeout_seconds: float = Field(default=6, gt=0, le=600)
+    # This many timeouts in a row disable the model without waiting for
+    # monitor_min_samples, so a hang is caught in about
+    # attempt_timeout_seconds x monitor_timeout_streak.
+    monitor_timeout_streak: int = Field(default=3, ge=1, le=1000)
+
+    # Logging (logs.py). json: one JSON object per line; text: for people.
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_format: Literal["json", "text"] = "json"
+    # Rate limit on the model routes (/v1/chat and /v1/chat/stream), per
+    # client: this many requests a minute on average, with `rate_limit_burst`
+    # allowed at once. 0 turns it off. Over the limit: 429 and Retry-After.
+    rate_limit_per_minute: float = Field(default=120, ge=0, le=100000)
+    rate_limit_burst: int = Field(default=30, ge=1, le=100000)
+    # Behind the Caddy proxy every request arrives from the proxy's address.
+    # On: the client is the last address in X-Forwarded-For, the one Caddy
+    # added. Turn it on only when the gateway is reachable through the proxy
+    # alone (the Compose stack); otherwise a caller could pick its own.
+    trust_forwarded_for: bool = False
+    # Largest request body in bytes, checked before it is read: 413 above it.
+    # A message is at most 2000 characters (422 above that), which is at most
+    # 8000 bytes of UTF-8 plus the JSON around it.
+    max_body_bytes: int = Field(default=16384, ge=512, le=1048576)
+    # A call to a model server is repeated after a timeout, a refused or reset
+    # connection, a 502/503/504 or a 429 (waiting out its Retry-After), up to
+    # this many tries in all, inside the attempt's time budget (retry.py). 1
+    # turns retries off. Waits grow as base x 2^n with full jitter, capped at
+    # backend_retry_max_seconds; a Retry-After above the cap is not waited for.
+    backend_retry_attempts: int = Field(default=3, ge=1, le=10)
+    backend_retry_base_seconds: float = Field(default=0.25, gt=0, le=30)
+    backend_retry_max_seconds: float = Field(default=2, gt=0, le=60)
+    # While a streamed answer is pending, a progress event this often.
+    stream_heartbeat_seconds: float = Field(default=2, gt=0, le=60)
+
+    @model_validator(mode="after")
+    def retry_base_fits_cap(self) -> "Settings":
+        """Reject a retry base wait above the cap."""
+        if self.backend_retry_base_seconds > self.backend_retry_max_seconds:
+            raise ValueError(
+                "backend_retry_base_seconds cannot exceed backend_retry_max_seconds"
+            )
+        return self
 
     @model_validator(mode="after")
     def min_samples_fit_window(self) -> "Settings":
+        """Reject a minimum sample count larger than the monitor window."""
         if self.monitor_min_samples > self.monitor_window:
             raise ValueError("monitor_min_samples cannot exceed monitor_window")
         if self.semantic_min_samples > self.semantic_window:
@@ -109,6 +215,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def postgres_needs_url(self) -> "Settings":
+        """Require a database URL when the store is Postgres."""
         if self.database_url is not None and not self.database_url.get_secret_value():
             self.database_url = None
         if self.store == "postgres" and self.database_url is None:
@@ -136,6 +243,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def operator_token_is_long(self) -> "Settings":
+        """Reject an operator token that is set but too short."""
         if self.operator_token is None:
             return self
         # The header value is stripped before the compare, so strip the token.
@@ -155,6 +263,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def deadline_leaves_time_for_both_attempts(self) -> "Settings":
+        """Reject a deadline too short for the first attempt plus the reserve."""
         if (
             self.jev_timeout_seconds + self.alternate_reserve_seconds
             >= self.request_deadline_seconds
@@ -167,6 +276,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def real_jev_needs_a_key_and_https(self) -> "Settings":
+        """Require an API key and an https URL when Jev is real."""
         if self.jev_mode != "real":
             return self
         if self.jev_api_key is None or not self.jev_api_key.get_secret_value():
@@ -178,6 +288,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def real_qwen_needs_both_urls_and_a_key(self) -> "Settings":
+        """Require both vLLM URLs and the key when the backends are real."""
         if self.provider_mode != "real":
             return self
         if self.vllm_small_base_url is None or self.vllm_large_base_url is None:
@@ -185,15 +296,43 @@ class Settings(BaseSettings):
                 "provider_mode 'real' needs APP_VLLM_SMALL_BASE_URL and "
                 "APP_VLLM_LARGE_BASE_URL"
             )
-        if self.vllm_api_key is None or not self.vllm_api_key.get_secret_value():
+        # Stored stripped, like the operator token: the client sends it as
+        # "Bearer <key>", and vLLM compares that header exactly. A key read
+        # with $(cat file) keeps a CRLF file's "\r", and padding gives a 401.
+        value = (
+            "" if self.vllm_api_key is None else self.vllm_api_key.get_secret_value()
+        ).strip()
+        if not value:
             raise ValueError("provider_mode 'real' needs APP_VLLM_API_KEY")
+        # Printable ASCII with no spaces: anything else cannot go in the header
+        # or never matches vLLM's key.
+        if not all("!" <= char <= "~" for char in value):
+            raise ValueError(
+                "APP_VLLM_API_KEY must be printable ASCII with no spaces or "
+                "control characters inside it"
+            )
+        self.vllm_api_key = SecretStr(value)
+        if self.escalation_signal == "probe" and self.probe_base_url is None:
+            raise ValueError(
+                "the probe signal with provider_mode 'real' needs APP_PROBE_BASE_URL"
+            )
         return self
+
+
+def initial_escalation_signal(settings: "Settings") -> EscalationSignal:
+    """The escalation signal at startup: `escalation_signal` if set, else the
+    older `escalation_enabled` switch (token confidence when on)."""
+    if settings.escalation_signal is not None:
+        return settings.escalation_signal
+    return "token_confidence" if settings.escalation_enabled else "off"
 
 
 def settings_version(
     settings: "Settings",
     files: Iterable[Path],
     backends: Iterable[dict[str, Any]] | None = None,
+    *,
+    prompt_version: str | None = None,
 ) -> str:
     """A short ID for the settings and config that answer requests.
 
@@ -225,6 +364,8 @@ def settings_version(
         digest.update(path.read_bytes())
     if backends is not None:
         digest.update(json.dumps(list(backends), sort_keys=True).encode())
+    if prompt_version is not None:
+        digest.update(prompt_version.encode())
     return f"settings-{digest.hexdigest()[:12]}"
 
 
