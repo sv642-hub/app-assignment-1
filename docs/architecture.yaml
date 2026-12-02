@@ -234,7 +234,7 @@ components:
       - built: "Demo script (docs/CHAOS_DEMO.md); tester walkthrough"
       - built: "Scenarios A-E (20), measured on a local stack (mocks)"
       - built: Run API and timed runs (mocks)
-      - built: "F and G (8) in measure_recovery.py; run in tests only, not on a stack yet"
+      - built: "F and G (8) run on stacks (Dec 2); F1, F3 all real"
       - built: "H1-H4 on the real models (Dec 2)"
 
   evaluation:

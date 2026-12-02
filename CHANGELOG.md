@@ -7,6 +7,9 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 
 ## [Unreleased]
 
+### Fixed
+- `scripts/measure_recovery.py` no longer fails on a stack with real Qwen when it clears faults before a run, so F1, F3, F4 and F5 can run there.
+
 ### Added
 - Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).
 - Chaos mode screen and run API (`/v1/faults/runs`): start a simulated fault for a set time and read detection, intervention and recovery times, failed replies and false interventions (#85). Test traffic comes only from a browser with the operator token; "Customers served again" counts only after the controller acts; the label-swap run needs the mock Jev.

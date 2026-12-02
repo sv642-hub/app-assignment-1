@@ -119,13 +119,13 @@ These are the faults that matter in deployment, and they belong to the GPU host.
 | H4 | One server restarts while the other runs | Restart `vllm-large` alone | It may fail its memory check, because the margin is about 0.02 GiB, and stay down. The real version of D1's half. Fix: restart both together | real |
 | H5 | Real format failures | None: run normal traffic | Measured on the full test set (README, [Results on the real models](../README.md#results-on-the-real-models)). On November 26, 25 of 3,080 small replies (0.8%) and 1 large reply failed the check, the small model's on `pending_transfer` and `wrong_amount_of_cash_received`. On November 29, on main, 27 small (0.9%) and 0 large; with #161's schema (merged November 30), 0 and 0. That is far below the 50% a disable needs. Not measured: whether traffic on one of those two intents trips the controller on its own | real |
 
-That's 33 scenarios. 28, groups A to G, need only what exists today and are in `scripts/measure_recovery.py`; 5 (H) need the real models. F1 to F3 run Docker commands, so they run only with `--docker` (and `--compose-file` for the stack's files), on the machine that runs the stack; without it the script skips them. Not measured yet: none of F and G has run against a stack, only in process in `tests/test_measure_recovery.py`.
+That's 33 scenarios. 28, groups A to G, need only what exists today and are in `scripts/measure_recovery.py`; 5 (H) need the real models. F1 to F3 run Docker commands, so they run only with `--docker` (and `--compose-file` for the stack's files), on the machine that runs the stack; without it the script skips them. F and G ran on live stacks on December 2 ([below](#measured-on-december-2-2026-f-and-g-on-running-stacks)); only F1 and F3 ran with real Jev and real Qwen.
 
 ## Order
 
 1. ~~After #104 merges: add A, B4–B5, C, D and E to its script as named scenarios.~~ Done, and run once on a local stack (C ten times). More runs of C2 and C5 would narrow their rates.
-2. ~~**F1–F3** are Docker commands around the same measurement loop.~~ Built (`--docker`); not run on a stack yet.
-3. ~~**G1–G3 and F4–F5**: the hooks exist (`hang`, `slow`, `bad_prompt`, `/v1/faults/jev`).~~ Built in `scripts/measure_recovery.py`; not run on a stack yet.
+2. ~~**F1–F3** are Docker commands around the same measurement loop.~~ Built (`--docker`); run on December 2 (below).
+3. ~~**G1–G3 and F4–F5**: the hooks exist (`hang`, `slow`, `bad_prompt`, `/v1/faults/jev`).~~ Built in `scripts/measure_recovery.py`; run on December 2 (below).
 4. **H**, once Verness has the gateway calling vLLM.
 
 ## Measured on November 27, 2026
@@ -204,3 +204,33 @@ What it shows:
 - **The memory risk is real, but on the small server.** The plan expected `vllm-large` to fail on a lone restart. In this run, the large one restarted alone without trouble and the small one could not. One run each, so either may fail on another day. The safe recovery for either server is to restart both through the unit (H2), at the cost of about 95 s of 503s.
 - **The controller cycles against a dead server.** It re-enables after each cooldown, so it spends 5 failed calls per minute rediscovering the outage. Each failed call falls back within the same request, so customers did not see errors. No alert fired, because no Alertmanager exists yet.
 
+
+## Measured on December 2, 2026: F and G on running stacks
+
+Compose stacks on the CPU instance, main at `b5f63b9`, with Postgres and default controller settings. The script was main's plus one fix: it no longer fails when clearing faults on a real model (the first try failed every F run on that, before any chat). `/v1/faults` only breaks mock models and `/v1/faults/jev` only the mock Jev, so **only F1 and F3 could run on the all-real stack**.
+
+| Setup | Stack | Scenarios | Runs |
+| --- | --- | --- | --- |
+| real | `live-dev`: real Jev, real Qwen, one message every 2 s | F1, F3 | 1 each |
+| mock Jev | throwaway `chaos-fg`, fresh database: mock Jev, real Qwen | F4, F5 | 3 each |
+| mocks | throwaway `chaos-fg`, fresh database, `compose.measure.yml` (semantic actions on, baseline 0): mock Jev, mock models | F2, G1, G2, G3 | 3 each |
+
+No run reported a problem, a 503 or a false intervention.
+
+| # | Setup | Disabled | Time to disable | Bad replies | What happened |
+| --- | --- | --- | --- | --- | --- |
+| F1 | real | none | | 0 | Postgres stopped for 60 s: 14 of 14 chats got 200, **none of the 14 was saved**. Each round trip took about 4.5 s. The trace's `latency_ms` did not show the wait (p50 452 ms, against 567 ms before) |
+| F3 | real | none | | 0 | Prometheus stopped for 60 s: 30 of 30 chats got 200, p50 449 ms against 451 ms |
+| F4 | mock Jev | none | | 0 | Breaker open after 5 requests (2.5 s); the rule router answered; Jev back 27.9 to 28.3 s after the clear |
+| F5 | mock Jev | none | | 0 | Breaker open after 5 requests (12.0 s). p50 about 2,376 ms before it opened and 355 ms after. Jev back 28.4 s after the clear |
+| F2 | mocks | small | 3.1 s | 6 | Gateway restarted during the cooldown (1.7 s): the disable survived, 0 bad replies after it. Model back 52.6 s after the clear |
+| G1 | mocks | none | | 0 | 3.0 s added to each small reply |
+| G2 | mocks | small | 19.1 s (3 requests) | 0 | Timed-out calls were answered by the large model, about 6.35 s each. Back 57.9 to 58.6 s after the clear |
+| G3 | mocks | small | 2.1 s (4 requests) | 4 | The semantic monitor disabled it. Back 58.0 to 58.2 s after the clear |
+
+What it shows:
+- **A Postgres outage loses history and slows customers.** Nothing sent during the outage was saved. The extra wait is outside `latency_ms`, so the latency metrics from the trace understate it.
+- **During a Jev outage, every test message went to the small model.** In F4 and F5 the rule router sent the complex test message there too. This is a few fixed test sentences, not a routing accuracy measurement.
+- **G2 and G3 say nothing about real vLLM.** A real hung server and a real bad prompt have no injection hook.
+
+Run files are in `~/live-dev/eval/fg/` on the instance.
