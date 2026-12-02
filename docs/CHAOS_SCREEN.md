@@ -1,6 +1,6 @@
-# Chaos mode screen (draft spec)
+# Chaos mode screen (spec)
 
-**Status: proposal.** Nothing in this file is built, and nothing has been measured. It answers [#85](https://github.com/sv642-hub/app-assignment-1/issues/85) (draft spec for the screen, for discussion before any code). Jackson owns the screen; Pavlos owns the faults and the chaos scenarios (`docs/TEAM_PLAN.md`).
+**Status: built.** The run API and the screen are on `main` ([#191](https://github.com/sv642-hub/app-assignment-1/pull/191)). The sections below are the spec they were built from; nothing here has been measured. It answers [#85](https://github.com/sv642-hub/app-assignment-1/issues/85) (the request for a spec of the screen). Jackson owns the screen; Pavlos owns the faults and the chaos scenarios (`docs/TEAM_PLAN.md`).
 
 ## Goal
 
@@ -9,8 +9,8 @@ The project claims the gateway notices bad replies and recovers on its own. The 
 ## Where things stand
 
 - **Faults can already be set while the gateway runs.** `POST /v1/faults` sets one simulated fault (`outage`, `bad_format`, `label_swap`, `hang`, `slow`, `bad_prompt`, or `none` to clear) on one mock model. `POST /v1/faults/jev` does the same for the mock Jev router. Both need the operator token (`APP_OPERATOR_TOKEN`) and are lost on a restart.
-- **There is no run record.** Nothing times a fault, ends it on its own, or computes detection and recovery times. `scripts/measure_recovery.py` does that from outside the gateway, for the scenarios in `docs/CHAOS_SCENARIOS.md`.
-- **There is no screen.** Health has a "Try a simulated failure" walkthrough that still needs a stack restart. `docs/CHAOS_DEMO.md` has the live demo script.
+- **Runs exist.** `/v1/faults/runs` times a fault, ends it on its own and computes detection, intervention and recovery times in the gateway (`chaos.py`), in memory only. `scripts/measure_recovery.py` still measures from outside the gateway, repeats runs, and is where numbers for the report come from.
+- **The screen exists.** Chaos mode (`#/chaos`) starts and stops runs. Health's "Try a simulated failure" walkthrough still needs a stack restart. `docs/CHAOS_DEMO.md` has the live demo script.
 
 ## Who uses it
 
@@ -21,10 +21,10 @@ The team, for the demo and for the chaos results. Not beta testers: a fault chan
 - **Start a fault:** pick a scenario from the list in `docs/CHAOS_SCENARIOS.md`, see what should happen, and start it. Disabled without the token or while a run is active.
 - **Active run:** the run's events as they arrive (fault started, controller action), the per-model state from `/v1/health`, and request counts. A "Stop now" button ends it.
 - **Past runs:** detection time, intervention time, recovery time and failed replies for each run. A dash means not detected, which is a result too.
-- **Test traffic:** detection needs requests. While a run is active, the screen can send a fixed list of banking test messages at a steady rate. These are ordinary chat requests; see open question 3.
+- **Test traffic:** detection needs requests. While a run is active, the screen can send a fixed list of banking test messages at a steady rate. These are ordinary chat requests; see open question 3. The screen sends them only from a browser where the operator token has been entered, so read-only viewers send nothing. On a deployment with real Jev, each test message is a paid TypeSafe call.
 - **Navigation:** a sidebar entry, `#/chaos`, next to Chat and Health.
 
-## Proposed run API (open, for Pavlos)
+## Run API
 
 The fault routes above stay as they are. A run wraps them with a timer and a record:
 
@@ -42,9 +42,9 @@ Agree these before any number is reported:
 
 - **Detection:** the first moment the monitor marks the affected model unhealthy, whether or not the controller then acts. For `label_swap`, the first entry of that model into `above_baseline`. A change to `normal` during warm-up is not detection.
 - **Intervention:** the first controller action on that model. This measures the controller's reaction, not detection, so record both (Sebastian's answer on #85).
-- **Recovery:** fault start to the first passing reply from a model that is not faulted, counting only replies that finish after detection. A pass before detection does not count: in the small-model outage, the first failed small-model call can fall back to a passing large-model reply several calls before the monitor trips. If there is no qualifying reply after detection, or no detection, recovery is blank (a dash), not zero and not an earlier time.
+- **Recovery** (shown on the screen as "Customers served again"): fault start to the first passing reply from a model that is not faulted, counting only replies that finish after detection and after the controller made an intervention on the faulted model. A pass before detection does not count: in the small-model outage, the first failed small-model call can fall back to a passing large-model reply several calls before the monitor trips. So `label_swap` with semantic actions off is detected but never counted as recovered. This is not the recovery in `docs/CHAOS_SCENARIOS.md`, which is the time from clearing the fault until the model answers again. If there is no qualifying reply, no detection, or no intervention, recovery is blank (a dash), not zero and not an earlier time.
 - **Failed replies:** requests during the run that failed the format check or got a 503. Terminal 503s are counted as described below.
-- **False interventions:** interventions with no fault active. A no-fault run of the same length is the baseline.
+- **False interventions:** a disable or rollback of a model that was not faulted. Nothing else counts, so log entries such as `kept_last_backend` are not false interventions. A no-fault run of the same length is the baseline.
 
 ## How each run captures the data
 
@@ -72,8 +72,8 @@ All of these depend on the controller settings (window, minimum samples, thresho
 
 ## Open questions
 
-1. **Pavlos:** does a run record replace the external measuring script, or sit beside it? Which scenarios come first?
-2. **Pavlos:** should a run record live in memory only or in Postgres, so results survive a restart?
-3. **Verness:** should test traffic be marked (for example a header the gateway records in the trace) so it can be filtered out of history and metrics?
-4. **Everyone:** who runs the demo?
-5. **Pavlos:** should terminal 503s get a saved request record (useful to history and the Health screen too) or only a counter inside the run?
+1. ~~Replace the external script?~~ Answered (Pavlos): beside it. Report numbers come from `scripts/measure_recovery.py`; a run on the screen is one example. Built first: B1, B2, then B3 to B5 and D1, D2.
+2. ~~Memory or Postgres?~~ Answered (Pavlos): memory only is fine for a demo screen.
+3. **Open, Verness:** the screen sends its test messages as ordinary `/v1/chat` requests with no marker (`ChaosView.jsx`, `sendChat`), so they show up in history and metrics like any customer request. Should test traffic be marked (for example a header the gateway records in the trace) so it can be filtered out of history and metrics?
+4. **Open, everyone:** who runs the demo? The code does not settle this.
+5. ~~Terminal 503s?~~ Answered (Pavlos): a counter inside the run. A saved record would help history and Health too, but it is a separate change.
