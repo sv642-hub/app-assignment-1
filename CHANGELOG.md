@@ -9,6 +9,10 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 
 ### Added
 - Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).
+- Thumbs up and down on each reply: `POST /v1/requests/{id}/feedback` and two buttons in the chat. Only the rating is kept, never any text (#41).
+- A reply to a message with a second question now asks the customer to send that one separately (#38).
+- CI saves the smoke and end-to-end results (pass or fail per check, route, model, timings, settings and prompt version IDs) as the `smoke-e2e-results` artifact, and the published image digests as `published-image-results`. `smoke_compose.py` takes an optional results file and `e2e_check.py` a `--results-json` option.
+- `measure_recovery.py`: chaos scenarios F1–F5 (Postgres, restart, Prometheus, Jev down, Jev slow) and G1–G3 (slow, hung, bad-prompt model); F1–F3 need `--docker`.
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - `scripts/probe_gate.py`: reads Qwen3-1.7B activations at the intent label and the reply's end, picks the layer on train by cross-validation, and runs the probe gate on dev. The first real run passed on 2026-11-30 (probe AUROC 0.981 against 0.681 for token confidence; docs/PROBE.md, Result).
 - #185 spike: `compose.gpu-spike.yml` (a second Qwen3-1.7B with vLLM's hidden-state extraction, loopback only) and `scripts/spike_hidden_states.py`, which checks that extraction leaves replies unchanged and that the probe works on vLLM's own activations. Run on 2026-12-01: the probe scores AUROC 0.980 on vLLM's activations, but extraction doubles latency and changes replies slightly more than a rerun (docs/PROBE.md, Spike result).
@@ -25,6 +29,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 - Start-at-boot systemd units for the CPU and GPU instances (#113).
 
 ### Changed
+- `get_physical_card` description now matches its PIN-retrieval dev examples. On the dev split, recall rose from 0/21 to 13/21 on Qwen3-4B and from 0/21 to 1/21 on Qwen3-1.7B. The option-set version changes from `labels-56bbb4503e71` to `labels-9d8ce218d535` (#174).
 - Dev tools moved from an optional extra to a `dev` dependency group:
   install with `uv sync --frozen`.
 

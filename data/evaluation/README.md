@@ -33,3 +33,16 @@ These labels were spot-checked and could plausibly belong to a neighbouring inte
 - `fresh-014`, `fresh-015`, `fresh-016` (`atm_support`) read close to `card_acceptance`.
 - `fresh-141`, `fresh-142` (`getting_virtual_card`) overlap `get_disposable_virtual_card`.
 - `fresh-225` to `fresh-228` (`transfer_fee_charged`) overlap the declined-transfer intents.
+
+## Split and freeze (decided 2026-12-02)
+
+**Split: all 300 messages are held-out test.** Every prompt, threshold and baseline is tuned on the Banking77 development split (`data/banking77_split.csv`, 1,989 dev messages), never on this set. With 300 messages, an accuracy near 0.6 has a 95% interval of about ±5.5 points. The other option was 100 for calibration and 200 for test, stratified by intent. That would give only 1 or 2 messages per intent to calibrate on and widen the test interval to about ±6.8 points, so it was not chosen.
+
+**Not frozen yet.** The labels are still the generator's. The set is frozen only after these steps, in order:
+
+1. **Blind relabel.** Each reviewer fills `reviewer_intent` (one of the 78 labels in `config/labels.json`, `unknown` for vague or off-topic) in [`blind_relabel_sheet.csv`](blind_relabel_sheet.csv). The sheet has no draft labels and a fixed shuffled order (`scripts/make_blind_review.py`). Cover the flagged rows above first.
+2. **Settle disagreements once.** Where the reviewer and the draft differ, two people decide. Drop a message nobody agrees on. Record the count dropped.
+3. **Check tuning history.** #163 published per-message results for this set on November 29, and #161's reply schema merged on November 30. Confirm in the freeze PR that no prompt or schema change was made by looking at those results.
+4. **Freeze.** Write the settled labels to `fresh_messages_frozen.csv`, pin its SHA-256 here, and date the freeze. After that the file does not change (AGENTS.md).
+
+The eval reports on this set (accuracy, macro F1, per-route results, latency) come after step 4. The November 29 run in [`fresh_300_e2e_results.md`](fresh_300_e2e_results.md) used the draft labels and is not one of them.

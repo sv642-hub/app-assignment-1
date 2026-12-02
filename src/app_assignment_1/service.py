@@ -23,13 +23,13 @@ from app_assignment_1.config import (
     initial_escalation_signal,
     settings_version,
 )
-from app_assignment_1.intents import load_intents
+from app_assignment_1.intents import load_intents, other_matches
 from app_assignment_1.jev import REPLY_MARKER, TypeSafeJevRouter
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.logs import add_tokens
 from app_assignment_1.metrics import GatewayMetrics
 from app_assignment_1.monitor import RESTORE_ACTIONS, SEMANTIC_REASON, Controller
-from app_assignment_1.no_match import no_match_reply
+from app_assignment_1.no_match import no_match_reply, second_question_note
 from app_assignment_1.records import JevAssessment, ReplyCheck, check_call
 from app_assignment_1.releases import Releases, load_catalog
 from app_assignment_1.router import (
@@ -280,6 +280,7 @@ class Gateway:
         # event loop keeps only weak references to tasks, so these keep them.
         self.pending_saves: set[asyncio.Task[None]] = set()
         intents = load_intents(settings.intents_path)
+        self.intents = intents
         self.cards = TypeAdapter(dict[str, PolicyCard]).validate_json(
             settings.policy_cards_path.read_text()
         )
@@ -1676,6 +1677,12 @@ class Gateway:
             self.metrics.escalations.labels(outcome).inc()
         intent, reply, facts = shaped.intent, shaped.reply, shaped.facts
         format_errors, uncarded = shaped.format_errors, shaped.uncarded
+        if not format_errors and intent != UNKNOWN:
+            # A second topic in the same message: the reply covers one, so
+            # ask for the other in its own message. Fixed text; keywords only.
+            other = other_matches(self.intents, message, intent)
+            if other:
+                reply += second_question_note(other[0])
 
         mocked = getattr(backend, "mocked", True)
         response = ChatResponse(

@@ -263,6 +263,16 @@ Review coverage, sample sizes, exclusions, and differences between models before
 using the pooled rate as the shared `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE`.
 Collect a new baseline after changes to the prompts or model configuration.
 
+**Measured on December 2, 2026.** Main at `8f486d8`, real Jev and real Qwen, escalation off, semantic actions off, on a separate stack on the CPU instance. One run of the whole dev split. Settings version `settings-4a6d44a8e0c5`, prompt version `prompt-a17b0ba185fda2ef`. 1,989 rows; 2 left out as fallbacks.
+
+| Model | Agree | Disagree | No signal | Coverage | Disagreement rate |
+| --- | --- | --- | --- | --- | --- |
+| qwen3-1.7b | 880 | 564 | 0 | 1.00 | 0.391 |
+| qwen3-4b | 344 | 199 | 0 | 1.00 | 0.366 |
+| Pooled | 1,224 | 763 | 0 | 1.00 | 0.384 |
+
+The two models differ by 2.5 points, so one shared baseline fits both. With 0.38 and the default margin of 0.15, a model is flagged above 0.53. A healthy model at 0.384 reaches that in a 50-sample window (27 or more disagreements) with probability 1.8%, under a binomial model. Windows overlap and the check runs on every reply, so over a long day of traffic a false flag is likely. Keep semantic actions off at this margin, or widen it. The baseline is not yet set on any stack: `APP_SEMANTIC_BASELINE_DISAGREEMENT_RATE` stays unset until the team agrees on the value and the margin. It cost 1,989 TypeSafe calls.
+
 ## Qwen usage and prompt versions
 
 Health and Prometheus report Qwen input and output tokens when vLLM supplies
