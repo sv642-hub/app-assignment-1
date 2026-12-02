@@ -12,7 +12,7 @@ from psycopg.conninfo import conninfo_to_dict
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app_assignment_1.schemas import BackendName
+from app_assignment_1.schemas import BackendName, EscalationSignal
 
 NonNegativeFinite = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -136,6 +136,14 @@ class Settings(BaseSettings):
     # escalations are still reported with it off.
     escalation_enabled: bool = False
     escalation_threshold: float = Field(default=0.5, ge=0, le=1)
+    # Which score picks the messages to escalate: off, token_confidence, or
+    # probe (a scorer installed with Gateway.install_probe_scorer; the linear
+    # probe, docs/PROBE.md). Unset means token_confidence when
+    # escalation_enabled is true and off otherwise. An operator can change it
+    # while the gateway runs (POST /v1/operator/escalation). The probe has its
+    # own threshold because its scores are not on the token-confidence scale.
+    escalation_signal: EscalationSignal | None = None
+    escalation_probe_threshold: float = Field(default=0.5, ge=0, le=1)
     request_deadline_seconds: float = Field(default=45, gt=0, le=600)
     alternate_reserve_seconds: float = Field(default=15, gt=0, le=600)
     # Longest one call to a model may take while the other model could still
@@ -294,6 +302,14 @@ class Settings(BaseSettings):
             )
         self.vllm_api_key = SecretStr(value)
         return self
+
+
+def initial_escalation_signal(settings: "Settings") -> EscalationSignal:
+    """The escalation signal at startup: `escalation_signal` if set, else the
+    older `escalation_enabled` switch (token confidence when on)."""
+    if settings.escalation_signal is not None:
+        return settings.escalation_signal
+    return "token_confidence" if settings.escalation_enabled else "off"
 
 
 def settings_version(
