@@ -274,3 +274,23 @@ def test_take_waits_for_vllms_write_lock(tmp_path, monkeypatch):
         assert asyncio.run(spike.wait_for_write(lock)) is False
     assert asyncio.run(spike.wait_for_write(lock)) is True
     assert asyncio.run(spike.wait_for_write(tmp_path / "none.lock")) is True
+
+
+def test_take_keeps_a_copy_not_a_view_of_the_file(tmp_path):
+    states = np.zeros((10, 3, HIDDEN), dtype=np.float32)
+    recorder = spike.Recorder(
+        LAYERS, tmp_path, tokenizer=None, read=lambda path: (states, np.arange(10))
+    )
+    _, tokens = reply_tokens("ab")
+    (tmp_path / "f.safetensors").write_bytes(b"x")
+    response = {
+        "kv_transfer_params": {"hidden_states_path": "/x/f.safetensors"},
+        "usage": {"prompt_tokens": 0, "completion_tokens": len(tokens)},
+        "choices": [{"logprobs": {"content": [{"token": t} for t in tokens]}}],
+    }
+    states = np.zeros((len(tokens) + 1, 3, HIDDEN), dtype=np.float32)
+    asyncio.run(recorder.take(1, response))
+    assert len(recorder.vectors) == 1
+    # Keeping a view would hold every reply's whole file in memory.
+    assert recorder.vectors[0].base is None
+    assert not np.shares_memory(recorder.vectors[0], states)
