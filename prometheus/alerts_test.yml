@@ -231,3 +231,29 @@ tests:
               runbook_url: https://github.com/sv642-hub/app-assignment-1/blob/main/docs/MONITORING.md#chatlatencyhigh
               summary: p95 chat latency is above 10 s
               description: The request deadline is 45 s by default.
+
+  - name: only configured unreachable vLLM targets alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="vllm",instance="small:8001"}'
+        values: "0 0 0 1"
+      - series: 'up{job="vllm",instance="large:8002"}'
+        values: "1 1 1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: VLLMDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: VLLMDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: vllm
+              instance: small:8001
+            exp_annotations:
+              runbook_url: https://github.com/sv642-hub/app-assignment-1/blob/main/docs/MONITORING.md#vllmdown
+              summary: Cannot scrape vLLM at small:8001
+              description: Prometheus has failed to scrape this vLLM server for two minutes.
+      - eval_time: 3m
+        alertname: VLLMDown
+        exp_alerts: []

@@ -106,3 +106,13 @@ groups:
           runbook_url: https://github.com/sv642-hub/app-assignment-1/blob/main/docs/MONITORING.md#chatlatencyhigh
           summary: p95 chat latency is above 10 s
           description: The request deadline is 45 s by default.
+
+      - alert: VLLMDown
+        expr: up{job="vllm"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: https://github.com/sv642-hub/app-assignment-1/blob/main/docs/MONITORING.md#vllmdown
+          summary: "Cannot scrape vLLM at {{ $labels.instance }}"
+          description: Prometheus has failed to scrape this vLLM server for two minutes.

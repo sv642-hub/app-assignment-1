@@ -133,12 +133,12 @@ components:
     tag: ":9090"
     owner: Sebastian
     items:
-      - built: Scrapes the gateway; no published port
+      - built: Gateway + optional vLLM scrapes
       - built: Request, error and controller metrics
       - built: Semantic and model cost metrics
       - built: Alert rules, tested with promtool
       - built: Grafana viewer dashboards
-      - todo: vLLM targets
+      - todo: vLLM scrape on the deployment
 
   postgres:
     title: postgres

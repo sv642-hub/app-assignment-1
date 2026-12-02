@@ -63,6 +63,16 @@ Two limits to keep in mind:
    docker compose exec postgres psql -U gateway -c 'SELECT at, backend, action, reason FROM interventions ORDER BY seq DESC LIMIT 20'
    ```
 
+## Scraping the private vLLM servers
+
+On the CPU host, create `prometheus/targets/gpu.yml` with the following contents. Replace `GPU_PRIVATE_IP` with the address reachable from the Prometheus container. The directory is mounted read-only into Prometheus and its target files are ignored by Git.
+
+```yaml
+- targets: ["GPU_PRIVATE_IP:8001", "GPU_PRIVATE_IP:8002"]
+```
+
+Apply the new mount and configuration with `docker compose up -d --force-recreate prometheus` once. Prometheus discovers subsequent target-file changes automatically. If an edit is not picked up within five minutes, run `docker compose restart prometheus`. Check `up{job="vllm"}` for one series per server. An empty directory configures zero targets. Scrapes use the private `/metrics` endpoint and require no model API key.
+
 ## Alerts
 
 [`prometheus/alerts.yml`](../prometheus/alerts.yml) has the rules. Each one links to its section below.
@@ -191,6 +201,10 @@ Check which part is slow:
 - **Fallbacks:** a request whose first model fails waits for that model before the other one answers.
 
 It clears when p95 drops back under 10 s.
+
+### VLLMDown
+
+**Warning.** A configured server has failed every scrape for two minutes. Check whether the GPU is intentionally shelved before investigating the network or server. For a planned shutdown, remove the local target file and restore it when monitoring should resume. This rule has no paging route.
 
 ## Operator actions
 
