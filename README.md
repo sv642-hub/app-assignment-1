@@ -1,5 +1,8 @@
 # Smart AI Gateway
 
+**Team:** Sebastian Villalobos, Verness Chin, Pavlos Baffes, Yanzhen Gao, Jackson Howes, Eric Kim.
+
+
 Who owns what: [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md) · What is built: [docs/architecture.svg](docs/architecture.svg) · Beta testers: [USER_BRIEF.md](USER_BRIEF.md)
 
 A mocked banking-support gateway for DSAN 6700 Deliverable 2, with a React chat app in front of it. Send a customer message and get a reply from a fictional policy card, tagged `standard` or `complex`, with the intent and routing trace one click away. A Health screen shows the models and the self-healing controller.
@@ -36,7 +39,7 @@ The gateway runs a small in-memory self-healing loop, the first piece of the pla
 - **Action limit:** the controller never disables the last usable backend. It logs `kept_last_backend` instead and keeps serving.
 - **Visibility:** the request that triggers an action shows it in `trace.controller_action` and in that reply's details. `GET /v1/health` lists samples, format failures, call errors, failure rate and disabled status for each backend, the last 50 interventions with their reasons, and the controller rules. It also lists `recent_requests`, up to 20 retained requests that got a reply, newest first, with `completed_at`, route, actual model, fallback reason and format check, but no request id. `usage` gives attempted, completed and failed calls for each model since startup, including fallback attempts; token and cost fields are `null` in mock mode. The **Health** screen shows the same data and refreshes every 5 seconds.
 
-The failure monitor watches format failures and failed calls only. It does not know whether an intent or reply is correct. The intervention log is kept in the store (see [Storage](#storage)), so with Postgres it survives a restart. With Postgres, each window sample is saved too, and at startup the gateway rebuilds the windows from the newest samples and resumes any cooldown still running. Samples from before a model's last re-enable are left out, because a re-enable clears its window. That includes a cooldown that ended while the gateway was stopped: samples from before its end are left out. A release deploy or rollback clears the windows too, so samples from before a model's last one are left out. Each model's last re-enable and operator action are read however old they are, so a long run of newer interventions can't hide them. Each sample has an id, so a save retried after a cancel stores it once. Operator holds come back too, and an operator enable ends the cooldown for good. A resumed cooldown keeps its reason, so a model disabled for its intents is still a last resort. With semantic actions on, the semantic window also starts after the last re-enable, as it does while running. With the memory store, everything starts empty after a restart.
+The failure monitor watches format failures and failed calls only. It does not know whether an intent or reply is correct. The intervention log is kept in the store (see [Storage](#storage)), so with Postgres it survives a restart. With Postgres, each window sample is saved too, and at startup the gateway rebuilds the windows from the newest samples and resumes any cooldown still running. Samples from before a model's last re-enable are left out, because a re-enable clears its window. That includes a cooldown that ended while the gateway was stopped: samples from before its end are left out. A release deploy or rollback clears the windows too, so samples from before a model's last one are left out. An operator's deploy or rollback is dated by the store when it writes the change, not when the gateway planned it, so replies to the old version that finish during the write are left out after a restart, as they are while running. Each model's last re-enable and operator action are read however old they are, so a long run of newer interventions can't hide them. Each sample has an id, so a save retried after a cancel stores it once. Operator holds come back too, and an operator enable ends the cooldown for good. A resumed cooldown keeps its reason, so a model disabled for its intents is still a last resort. With semantic actions on, the semantic window also starts after the last re-enable, as it does while running. With the memory store, everything starts empty after a restart.
 
 Do not run the overrides below on the deployment testers use. They use the default Compose project and port 8080, so they replace the running stack and reset its history. Use your own machine or a different host.
 
@@ -336,7 +339,7 @@ The `grafana` service (Grafana 12.3.0) shows the metrics as plots, in a light th
 `prometheus/alerts_test.yml` tests each alert with promtool, including cases that must not fire. CI runs it, and checks that Compose's Prometheus loaded the rules. `tests/test_alert_rules.py` checks that every metric the rules use is one the gateway serves. To run the promtool tests locally:
 
 ```bash
-docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" -w /etc/prometheus --entrypoint promtool prom/prometheus:v3.15.1 test rules alerts_test.yml
+docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" -w /etc/prometheus --entrypoint promtool prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2 test rules alerts_test.yml
 ```
 
 To see firing alerts in the running stack:
@@ -420,7 +423,7 @@ Use public or fictional demo messages. The mock does not send messages to Jev or
 Use Python 3.13 as in CI. Install [uv](https://docs.astral.sh/uv/) first.
 
 ```bash
-uv sync --extra dev --frozen
+uv sync --frozen
 uv run uvicorn app_assignment_1.api:app --host 127.0.0.1 --port 8000
 ```
 
@@ -576,6 +579,8 @@ git pull --ff-only
 docker compose -p app-assignment-1 up -d --build --wait
 ```
 
+If the host has been deployed with `deploy/deploy.sh`, or `env/deploy.env` sets `SITE_ADDRESS` or `COMPOSE_EXTRA_FILES`, update with `docker compose -p app-assignment-1 build && deploy/start.sh start` instead: the plain `up` leaves out `compose.https.yml`, `compose.real.yml` and the release images, so it would bring back the mocks and port 8080 until the next boot.
+
 Allow inbound TCP **8080** in the instance's security group and host firewall. Keep the existing SSH access rule. Do not publish the gateway or database ports. If 8080 is already occupied, identify that service before stopping anything.
 
 To have the stack come back by itself after the instance is shelved and unshelved, install the [start-at-boot unit](#start-at-boot).
@@ -641,7 +646,7 @@ ssh exouser@CPU_PUBLIC_IP 'wc -c < ~/.vllm_api_key'   # 65: 64 characters and a 
 
 Change `~/app-assignment-1` if you cloned somewhere else. Do not send the key through GitHub, team chat or email. To change it, set a new `VLLM_API_KEY` in `env/gpu.env`, restart both servers (`down`, then `up -d --wait`) and copy it again.
 
-**Check from the CPU instance**, in a checkout with `uv sync --extra dev --frozen`:
+**Check from the CPU instance**, in a checkout with `uv sync --frozen`:
 
 ```bash
 export VLLM_API_KEY=$(cat ~/.vllm_api_key)
@@ -659,7 +664,7 @@ APP_VLLM_API_KEY="$(cat ~/.vllm_api_key)" \
   docker compose -p PROJECT -f compose.yml -f compose.real.yml up -d --wait
 ```
 
-Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends.
+Use the project name the stack already runs as (`docker compose ls`). Without `compose.real.yml`, the gateway goes back to the mock backends. That one-off command lasts only until the next boot or deploy. To keep real Qwen, put `COMPOSE_EXTRA_FILES=compose.real.yml` in `env/deploy.env` and run `deploy/start.sh start`; the boot unit, `deploy/deploy.sh` and a rollback then all keep it. The key is read from `~/.vllm_api_key` (`VLLM_KEY_FILE`) unless `APP_VLLM_API_KEY` is set.
 
 **Check that the servers are not public**, from your laptop. This must fail:
 
@@ -681,10 +686,10 @@ Both instances get shelved to save allocation. A systemd unit on each starts its
 
 | Instance | Unit | What it starts |
 | --- | --- | --- |
-| CPU | `smart-gateway-cpu.service` | `compose.yml` under the project name it already runs as, from the images of the last deploy (no build) |
+| CPU | `smart-gateway-cpu.service` | `deploy/start.sh start`: the same Compose files `deploy/deploy.sh` uses (HTTPS, the release images of the last deploy, `COMPOSE_EXTRA_FILES`), no build, no pull |
 | GPU | `smart-gateway-gpu.service` | `compose.gpu.yml` as project `smart-gateway-gpu`, `vllm-small` first, then `vllm-large` |
 
-Each unit runs `down` and then `up -d --wait`, so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
+Each unit runs `down` and then `up -d --wait` (the CPU unit through `deploy/start.sh`), so Compose starts the services in order and waits until they are healthy. That matters most on the GPU host. Docker restarts containers at boot by itself, but all at once and ignoring `depends_on`, so both vLLM servers would claim GPU memory together. Before starting, the GPU unit runs [`gpu-preflight.sh`](deploy/autostart/gpu-preflight.sh), which checks three things:
 - `VLLM_BIND_IP` is still this host's address
 - `MODEL_CACHE_DIR` is mounted and holds both pinned models in full: every file of the revisions in `compose.gpu.yml`, with no unfinished download
 - `nvidia-smi` sees the GPU
@@ -693,12 +698,12 @@ It gives the IP, the volume and the GPU up to 5 minutes to appear after boot. If
 
 **Install**, once per instance, from its checkout. Starting the unit restarts that stack once: a few seconds on the CPU instance, a few minutes on the GPU host while the models load.
 
-On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and the folder in CONFIG FILES. The unit must use both, or its `down` misses the running stack and its `up` fails on port 8080.
+On the CPU instance, first run `docker compose ls`. Note the stack's NAME, and the folder in CONFIG FILES. The unit must use both, or its `down` misses the running stack and its `up` fails on its port. It runs as the account that runs `deploy/deploy.sh`, because the deploy state (`~/.smart-gateway`) and `env/deploy.env` belong to that account.
 
 ```bash
 # CPU instance, in the folder that `docker compose ls` shows; PROJECT is its NAME
 PROJECT=app-assignment-1
-sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" \
+sed -e "s|CHECKOUT_DIR|$PWD|g" -e "s|PROJECT_NAME|$PROJECT|g" -e "s|USER_NAME|$(id -un)|g" \
   deploy/autostart/smart-gateway-cpu.service \
   | sudo tee /etc/systemd/system/smart-gateway-cpu.service >/dev/null
 sudo systemctl daemon-reload
@@ -727,7 +732,7 @@ sudo systemctl restart smart-gateway-gpu
 
 To run the GPU checks by hand, from the checkout: `deploy/autostart/gpu-preflight.sh && echo ready`.
 
-Deploying an update does not change: `git pull` and `docker compose -p app-assignment-1 up -d --build --wait` as above. The next boot starts the newly built images. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
+To deploy an update by hand: `git pull --ff-only && docker compose -p app-assignment-1 build && deploy/start.sh start`, which starts the new images with the same files as the boot unit. The next boot starts them too. To stop a stack until the next boot, run `sudo systemctl stop smart-gateway-cpu` (or `-gpu`). To stop it starting at boot, run `sudo systemctl disable smart-gateway-cpu`.
 
 ## Offline evaluation
 
@@ -740,6 +745,8 @@ Targets:
 | `small`, `large` | One model called directly: the always-small and always-large baselines. Real vLLM with `--base-url` and `VLLM_API_KEY`, or `--mock` |
 | `gateway` | The whole system through `POST /v1/chat`: routing, fallbacks and format checks. Only a stack you run yourself; it refuses other hosts unless `--allow-remote` |
 | `oracle` | Worked out from the small and large results, with no calls: the large model only where it is right and the small model is wrong. The best any router over these two models could do |
+
+**The gateway target and the rate limit.** Since #156, `/v1/chat` allows each client 120 requests a minute (a burst of 30), and the runner counts as one client. So on a stack with the default settings, most of a gateway run gets a 429 and has to be sent again. On the stack you run it against, put `APP_RATE_LIMIT_PER_MINUTE=0` in `env/.env` and start it again; `score` says so when a run hit the limit. Never change it on the deployment testers use.
 
 On the real models, from the CPU instance (the GPU servers accept no other host):
 
@@ -798,6 +805,17 @@ The oracle router over the two scores 0.697 on the test set (macro F1 0.711), wi
 
 **The November 26 run** (commit `e2db4fd`, test set only, [#109](https://github.com/sv642-hub/app-assignment-1/pull/109#issuecomment-7184466422) and [#125](https://github.com/sv642-hub/app-assignment-1/issues/125#issuecomment-7199504690)) gave 0.536 and 0.658, with 25 and 1 format failures and the same oracle (0.697, large on 494). So main reproduces it within a point. The large model's one failure then was an `empty_reply`, which #131 no longer fails.
 
+**With #161's reply schema** (merged November 30). #161 limits each carded intent to its own card's facts, lets intents with no card list up to 3 facts, which the gateway drops (#127), and still gives `unknown` an empty fact list. The test set, run on the same night with the schema that merged, applied to `5c80fa4`:
+
+| Test set | Qwen3-1.7B (small) | Qwen3-4B (large) |
+| --- | --- | --- |
+| Accuracy (95% CI) | 0.544 (0.527–0.562) | 0.658 (0.642–0.675) |
+| Macro F1 | 0.551 | 0.667 |
+| Format failures | 0 (27 in the table above) | 0 |
+| Failed calls | 0 | 0 |
+
+So the schema removes the small model's format failures and gains it 0.7 points, and leaves the large model where it was. The first version of #161 forced an empty fact list on intents with no card. The large model then wrote whitespace after `"policy_facts": [` until it ran out of tokens: 91 failed calls and 0.637. Allowing a few facts fixed that (#161, comment of November 30). These runs saved no confidence scores, so the escalation numbers below are from the schema before #161, and the dev split was not rerun.
+
 **Escalation threshold, picked on the dev split.** The gateway's rule replayed over the dev runs (`run_eval.py escalation`). The share is the messages that also went to the large model. `Gained` is messages the large model got right where the small one was wrong; `lost` is the reverse.
 
 | Threshold | Dev accuracy | Share to large | Gained / lost |
@@ -821,14 +839,18 @@ What it shows:
 - **Until #167 merges,** the gateway gets no score on real vLLM. vLLM's logprobs end with `<|im_end|>`, which `label_confidence` did not expect, so escalation never fires.
 
 Other things these runs show (from `score --top 10`; the November 26 run showed the same):
-- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's per-intent schema is meant to rule them out; its test-set run is not in this table.
+- **The remaining format failures** are all on the small model. On the test set they are all facts that are not on the chosen card (`unknown_policy_facts`); on the dev split 3 of the 25 are a carded reply with no facts (`missing_policy_facts`). #161's schema rules them out on the test set (above).
 - **`get_physical_card` is never right** on either model, mostly answered `change_pin` (25 and 33 times). Its label description doesn't match the Banking77 messages under it (#164).
 - **The commonest mistakes are near-synonym Banking77 pairs,** such as `unable_to_verify_identity` and `why_verify_identity` answered `verify_my_identity`, and `getting_virtual_card` answered `get_disposable_virtual_card`.
 - **Latency is not comparable** between these runs: small and large ran at the same time on the shared GPU, and four requests at a time each.
 
 From the November 26 run, not re-checked here: wrong answers lean toward the 10 carded intents (30% and 29% of wrong answers, against 13% of labels). That may be the card facts in the prompt; it hasn't been tested.
 
-Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, and the fresh set through these runs (#163 ran it end to end once).
+Not measured yet: the whole gateway on real Qwen (`--target gateway`, with routing), latency on its own, escalation running live in the gateway, the escalation sweep and the dev split with #161's schema, and the fresh set through these runs (#163 ran it end to end once).
+
+### Jev route-order result
+
+On November 29, 2026, `scripts/evaluate_jev_order.py` sent all 1,989 dev-split messages to the real Jev four times each, twice with the `standard` route option listed first and twice with `complex` first (7,956 calls, none failed). Swapping the order changed the route on 1.76% of messages (95% CI 1.28–2.26), against 1.03% (0.70–1.38) for two calls in the same order. The difference, 0.73 points (0.35–1.13), is real but small. Jev picked the option listed first 50.0% of the time (49.8–50.3), so there is no detectable first-position preference in the route chosen. The probability `p_standard` moved 0.35 points (0.14–0.56) towards the option listed first, too small to matter, so the gateway's option order can stay. Only the route question was tested. Data, settings and the full summary: [`results/`](results/README.md).
 
 ## Tests and project layout
 
@@ -852,7 +874,7 @@ docker stop gateway-test-db
 CI runs these checks, the frontend tests and build, a Compose smoke test through port 8080, and a check that Prometheus reports the gateway target as up. Frontend tests (Vitest and Testing Library, with `fetch` stubbed) cover the chat round trip, the details panel, error messages, and the Health screen in healthy and degraded states. Tests cover all ten intents, unknown messages, Jev failure and timeout, the rule router, backend fallback, label checks, the monitor and controller rules, request validation, policy grounding, settings overrides, bounded history, health responsiveness during simulated inference, the Prometheus metrics (values after requests, no message text, not served through Caddy) and the store contract.
 
 - `src/app_assignment_1/`: settings, API contracts, routing interface, mock service, the monitor and controller, Prometheus metrics, and the request store (`store.py`, with SQL migrations in `migrations/`).
-- `frontend/`: the React + Vite app (`src/components/ChatView.jsx`, `HealthView.jsx`, `JevView.jsx`, `MetricsView.jsx`, `Sidebar.jsx`) and its Dockerfile. The Jev screen shows mock or real mode, the circuit breaker, token usage and intent agreement, refreshed every five seconds. Failed polls hide stale readings until recovery. Deployments and Chaos mode screens remain planned.
+- `frontend/`: the React + Vite app (`src/components/ChatView.jsx`, `HealthView.jsx`, `JevView.jsx`, `DeploymentsView.jsx`, `MetricsView.jsx`, `Sidebar.jsx`) and its Dockerfile. The Jev screen shows mock or real mode, the circuit breaker, token usage and intent agreement, refreshed every five seconds. Failed polls hide stale readings until recovery. The Deployments screen (under Settings) shows release status and history. On a mock-Qwen gateway, operators can deploy a catalog version or roll back using their operator token over HTTPS or localhost (including an SSH tunnel). The Chaos mode screen remains planned.
 - `config/`: validated mock behavior, editable without Python changes.
 - `Dockerfile` (gateway), `frontend/Dockerfile` (proxy and app), `compose.yml` (gateway, postgres, proxy, prometheus), `Caddyfile`, `prometheus/prometheus.yml`: deployment with one published port. `compose.gpu.yml` (vllm-small, vllm-large): the GPU host, bound to its private IP.
 - `tests/`: unit and API tests. `scripts/smoke_compose.py`: public-proxy smoke test.

@@ -1,3 +1,5 @@
+"""The real Qwen client: one OpenAI-style chat call to vLLM."""
+
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
@@ -92,6 +94,7 @@ def parse_retry_after(
 
 
 def build_system_prompt(labels: LabelSet, cards: dict[str, PolicyCard]) -> str:
+    """Build the classification prompt from the labels and policy cards."""
     label_text = "\n".join(
         f"- {item.label}: {item.description}" for item in labels.items
     )
@@ -194,6 +197,8 @@ def build_reply_schema(
 
 
 class VLLMBackend:
+    """A backend that asks a vLLM server for the intent and facts."""
+
     mocked = False
 
     def __init__(
@@ -209,6 +214,7 @@ class VLLMBackend:
         retry_max_seconds: float = 2.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        """Keep the HTTP client, model name, prompt and retry settings."""
         self.retry_attempts = retry_attempts
         self.retry_base_seconds = retry_base_seconds
         self.retry_max_seconds = retry_max_seconds
@@ -218,6 +224,15 @@ class VLLMBackend:
         self.model = model
         self.system_prompt = system_prompt
         self.reply_schema = build_reply_schema(labels, cards)
+
+    async def ping(self) -> bool:
+        """True if the vLLM server lists its models. No tokens are generated,
+        so the readiness check can call it often."""
+        try:
+            response = await self.client.get("/v1/models", timeout=2)
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
 
     def _log_retry(self, attempt: int, exc: Exception, delay: float) -> None:
         """Say that a failed call will be repeated. Codes only, no text."""
@@ -312,7 +327,23 @@ class VLLMBackend:
             label_confidence=confidence,
             prompt_tokens=_count(usage, "prompt_tokens"),
             completion_tokens=_count(usage, "completion_tokens"),
+            raw_completion=content,
+            completion_token_texts=_token_texts(tokens),
         )
+
+
+def _token_texts(tokens: Any) -> list[str] | None:
+    """The text of each generated token from vLLM's logprobs, or None if any
+    entry is unreadable: a partial list would not line up with the reply."""
+    if not isinstance(tokens, list):
+        return None
+    texts: list[str] = []
+    for token in tokens:
+        text = token.get("token") if isinstance(token, dict) else None
+        if not isinstance(text, str):
+            return None
+        texts.append(text)
+    return texts
 
 
 def _count(usage: Any, key: str) -> int | None:

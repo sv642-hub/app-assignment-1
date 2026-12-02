@@ -58,6 +58,7 @@ class RequestContextMiddleware:
         exceeded = False
 
         async def send_wrapped(message: Message) -> None:
+            """Pass the app's response on, or replace it when the body was too large."""
             nonlocal status, sent_start
             if exceeded:
                 # The body was cut short, so whatever the app made of it is
@@ -88,6 +89,7 @@ class RequestContextMiddleware:
         seen = 0
 
         async def receive_limited() -> Message:
+            """Read the next body chunk and stop once the size limit is passed."""
             nonlocal seen, exceeded
             if exceeded:
                 return {"type": "http.request", "body": b"", "more_body": False}

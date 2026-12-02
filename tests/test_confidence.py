@@ -38,6 +38,32 @@ def test_tokens_that_do_not_spell_the_content_give_no_score() -> None:
     assert label_confidence(CONTENT, tokens(["{}"], [-0.1])) is None
 
 
+def test_the_end_of_turn_token_after_the_content_is_dropped() -> None:
+    # Real vLLM (v0.33.0, Qwen3) ends the logprobs with `<|im_end|>`, which is
+    # not in the content. Seen on both models on 2026-11-29; before this every
+    # real reply scored None.
+    start = CONTENT.index("card_arrival")
+    pieces = [*split(CONTENT, [start, start + 4, start + 12]), "<|im_end|>"]
+    logprobs = [-9.0, -0.5, -0.25, -9.0, -0.01]
+    score = label_confidence(CONTENT, tokens(pieces, logprobs))
+    assert score == pytest.approx(math.exp(-0.75))
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        # Extra text that is not after the content.
+        ["<|im_end|>", CONTENT],
+        # A token that straddles the end of the content.
+        [CONTENT[:-1], CONTENT[-1] + "<|im_end|>"],
+        # Tokens that spell something else that only starts like the content.
+        [CONTENT[:-1] + "!", "<|im_end|>"],
+    ],
+)
+def test_other_extra_tokens_still_give_no_score(pieces: list[str]) -> None:
+    assert label_confidence(CONTENT, tokens(pieces, [-0.1] * len(pieces))) is None
+
+
 @pytest.mark.parametrize(
     "bad",
     [

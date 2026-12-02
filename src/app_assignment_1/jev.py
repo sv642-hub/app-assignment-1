@@ -59,6 +59,7 @@ class JevCallError(Exception):
     never holds provider text, the customer's message or the API key."""
 
     def __init__(self, error_type: str):
+        """Keep the short error type, never the provider's text."""
         super().__init__(error_type)
         self.error_type = error_type
 
@@ -68,6 +69,8 @@ class JevTimeout(JevCallError, TimeoutError):
 
 
 class _Usage(BaseModel):
+    """Token counts TypeSafe reports for one call."""
+
     input_tokens: int = Field(ge=0, strict=True)
     output_tokens: int = Field(ge=0, strict=True)
 
@@ -75,6 +78,8 @@ class _Usage(BaseModel):
 class _SystemOneResponse(BaseModel):
     # Extra top-level fields are ignored, so a new provider field does not fail
     # every call.
+    """The part of a TypeSafe system-one response the router reads."""
+
     model: str = Field(min_length=1, strict=True)
     answers: dict[str, Any]
     usage: _Usage
@@ -97,13 +102,27 @@ def build_questions(labels: LabelSet) -> dict[str, Any]:
     }
 
 
-def build_reply_questions(labels: LabelSet) -> dict[str, Any]:
-    """The second call's questions: route and intent again, and reply fit."""
-    return build_questions(labels) | {
+def build_reply_questions(
+    labels: LabelSet, reverse_options: bool = False
+) -> dict[str, Any]:
+    """The second call's questions: route and intent again, and reply fit.
+
+    `reverse_options` lists the route options (`complex`, `standard`) and the
+    fit options (`does_not_fit`, `fits`) in the opposite order, for the
+    order-bias experiment (scripts/evaluate_jev_order.py). The 78 intent
+    labels keep their order, which is part of `option_set_version`. The
+    default is the order the gateway has always sent.
+    """
+    questions = build_questions(labels)
+    fit_criteria = dict(FIT_CRITERIA)
+    if reverse_options:
+        questions["route"]["criteria"] = dict(reversed(ROUTE_CRITERIA.items()))
+        fit_criteria = dict(reversed(FIT_CRITERIA.items()))
+    return questions | {
         "fit": {
             "type": "choice",
             "instructions": FIT_INSTRUCTIONS,
-            "criteria": FIT_CRITERIA,
+            "criteria": fit_criteria,
         }
     }
 
@@ -133,12 +152,19 @@ class TypeSafeJevRouter:
 
     mocked = False
 
-    def __init__(self, client: httpx.AsyncClient, model: str, labels: LabelSet):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        model: str,
+        labels: LabelSet,
+        reverse_reply_options: bool = False,
+    ):
+        """Keep the HTTP client, the model name, the label set and the option order."""
         self.option_set_version = labels.option_set_version
         self.client = client
         self.model = model
         self.questions = build_questions(labels)
-        self.reply_questions = build_reply_questions(labels)
+        self.reply_questions = build_reply_questions(labels, reverse_reply_options)
         self.intent_options = frozenset(item.label for item in labels.items)
 
     async def _post(
@@ -171,6 +197,7 @@ class TypeSafeJevRouter:
         return parsed, response.headers.get(REQUEST_ID_HEADER) or None
 
     async def route(self, message: str) -> JevResult:
+        """Ask TypeSafe the route and intent questions in one call."""
         parsed, request_id = await self._post(message, self.questions)
         return JevResult(
             route=_answer(parsed.answers.get("route"), ROUTE_OPTIONS),
@@ -205,12 +232,14 @@ class TypeSafeJevRouter:
 
 
 def _status_code(status: int) -> str:
+    """Name an HTTP status for the error type, such as `http_500`."""
     if status in DOCUMENTED_STATUSES:
         return f"http_{status}"
     return "http_5xx" if status >= 500 else "http_other"
 
 
 def _is_number(value: Any) -> bool:
+    """Return True for an int or float that is not a bool."""
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 

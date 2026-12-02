@@ -1,5 +1,6 @@
 """Smart AI Gateway mocked midpoint API."""
 
+import asyncio
 import math
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 from prometheus_client import CONTENT_TYPE_LATEST
 
+from app_assignment_1 import __version__
 from app_assignment_1.auth import require_operator
 from app_assignment_1.config import Settings, get_settings
 from app_assignment_1.jev import TypeSafeJevRouter, create_jev_http_client
@@ -36,6 +38,7 @@ from app_assignment_1.schemas import (
     JevFaultRequest,
     ModelRelease,
     OperatorRequest,
+    ReadyResponse,
     RecentRequest,
     ReleaseRequest,
 )
@@ -51,6 +54,46 @@ from app_assignment_1.service import (
 )
 from app_assignment_1.store import Store, create_store
 from app_assignment_1.streaming import stream_chat
+
+READY_PROBE_SECONDS = 3
+
+
+async def _database_ok(store: Store) -> bool:
+    """True if the store answers within the probe budget."""
+    try:
+        await asyncio.wait_for(store.ping(), READY_PROBE_SECONDS)
+    except Exception:  # Any failure means not ready; the type is not needed.
+        return False
+    return True
+
+
+async def _model_state(gateway: Gateway, backend: Any) -> str:
+    """ok, unreachable or disabled for one backend."""
+    if not gateway.usable(backend):
+        return "disabled"
+    try:
+        up = await asyncio.wait_for(backend.ping(), READY_PROBE_SECONDS)
+    except Exception:
+        return "unreachable"
+    return "ok" if up else "unreachable"
+
+
+async def check_ready(gateway: Gateway) -> ReadyResponse:
+    """Probe the database and every model at the same time."""
+    backends = list(gateway.backends)
+    database, *states = await asyncio.gather(
+        _database_ok(gateway.store), *(_model_state(gateway, b) for b in backends)
+    )
+    models: dict[str, Any] = {
+        b.config.name: state for b, state in zip(backends, states, strict=True)
+    }
+    serving = database and "ok" in models.values()
+    return ReadyResponse(
+        status="ready" if serving else "not_ready",
+        database="ok" if database else "failed",
+        models=models,
+    )
+
 
 UNKNOWN_SAVE = (
     "Could not confirm the release change was saved, so it was not made. The "
@@ -79,8 +122,11 @@ def create_app(
     router: Router | None = None,
     store: Store | None = None,
 ) -> FastAPI:
+    """Build the FastAPI app with its routes, settings, router and store."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Open the store and backends at startup and save pending data at shutdown."""
         configured = settings or get_settings()
         configure_logging(configured.log_level, configured.log_format)
         opened = store or create_store(configured)
@@ -132,7 +178,7 @@ def create_app(
 
     app = FastAPI(
         title="Smart AI Gateway",
-        version="0.2.0",
+        version=__version__,
         description=(
             "Fictional policy replies. The Qwen backends are mocks unless "
             "APP_PROVIDER_MODE=real, which calls vLLM; Jev is a local mock unless "
@@ -169,7 +215,7 @@ def create_app(
     async def chat(
         payload: ChatRequest, request: Request, response: Response
     ) -> ChatResponse:
-        """Answer one banking message."""
+        """Answer one customer message through the gateway."""
         gateway: Gateway = request.app.state.gateway
         # A reply belongs to one customer: no cache may keep it.
         response.headers["Cache-Control"] = "no-store"
@@ -225,14 +271,32 @@ def create_app(
 
     @app.get("/v1/requests/{request_id}", response_model=ChatResponse)
     async def get_request(request_id: UUID, request: Request) -> ChatResponse:
+        """Return a saved chat response by its request id, or 404."""
         gateway: Gateway = request.app.state.gateway
         result = await gateway.store.get_request(request_id)
         if result is None:
             raise HTTPException(404, "Request not found or no longer retained")
         return result
 
+    @app.get(
+        "/v1/ready",
+        response_model=ReadyResponse,
+        responses={503: {"model": ReadyResponse, "description": "Not ready"}},
+    )
+    async def ready(request: Request) -> JSONResponse:
+        """Readiness: the database answers and at least one model is reachable.
+        Unlike /v1/health it checks the resources, so a deploy script or load
+        balancer can wait on it. It sends no chat and costs no Jev call."""
+        gateway: Gateway = request.app.state.gateway
+        result = await check_ready(gateway)
+        return JSONResponse(
+            status_code=200 if result.status == "ready" else 503,
+            content=result.model_dump(),
+        )
+
     @app.get("/v1/health", response_model=HealthResponse)
     async def health(request: Request) -> HealthResponse:
+        """Report the gateway's models, monitors and controller state."""
         gateway: Gateway = request.app.state.gateway
         breaker = gateway.jev_breaker
         # Only the backends decide the status. While the Jev breaker is open the
@@ -273,6 +337,7 @@ def create_app(
                 cooldown_seconds=breaker.cooldown,
             ),
             settings_version=gateway.settings_version,
+            prompt_version=gateway.prompt_version,
             semantic=gateway.semantic.stats(),
             semantic_rules=gateway.semantic.rules,
             jev_usage=gateway.jev_usage(),
@@ -419,6 +484,7 @@ def create_app(
     # the OpenAPI docs. Prometheus scrapes it on the Compose network.
     @app.get("/metrics", include_in_schema=False)
     async def metrics(request: Request) -> Response:
+        """Serve the Prometheus metrics (internal; Caddy does not proxy this path)."""
         gateway: Gateway = request.app.state.gateway
         return Response(gateway.metrics.render(), media_type=CONTENT_TYPE_LATEST)
 
