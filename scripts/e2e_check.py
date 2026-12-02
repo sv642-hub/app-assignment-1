@@ -78,18 +78,25 @@ class Results:
         self.failed = 0
         self.passed = 0
         self.skipped = 0
+        self.checks = []
+        self.requests = []
+        self.versions = {}
 
     def check(self, ok, label, detail=""):
         """Record a pass or a failure and print it."""
         status = "PASS" if ok else "FAIL"
         self.passed += bool(ok)
         self.failed += not ok
+        self.checks.append(
+            {"label": label, "status": status, "detail": str(detail) or None}
+        )
         print(f"{status}: {label}" + (f" ({detail})" if detail else ""))
         return ok
 
     def skip(self, label, why):
         """Record a skipped check and print why."""
         self.skipped += 1
+        self.checks.append({"label": label, "status": "SKIP", "detail": why})
         print(f"SKIP: {label} ({why})")
 
 
@@ -155,6 +162,12 @@ def run(base, metrics_url=None, metrics_cmd=None, auto_metrics=False):
         results.check(False, "gateway answers GET /v1/health", type(exc).__name__)
         return results
     results.check(True, "gateway answers GET /v1/health", before["status"])
+    results.versions = {
+        "settings_version": before.get("settings_version"),
+        "prompt_version": before.get("prompt_version"),
+        "mode": before.get("mode"),
+        "jev_mode": before.get("jev_mode"),
+    }
 
     mocked_qwen = before.get("mode", "mock") == "mock"
     jev_mode = before.get("jev_mode", "mock")
@@ -202,6 +215,20 @@ def run(base, metrics_url=None, metrics_cmd=None, auto_metrics=False):
         latencies.append(trace["latency_ms"])
         model = trace["model"]
         sent[model] = sent.get(model, 0) + 1
+        results.requests.append(
+            {
+                "name": name,
+                "intent": result["intent"],
+                "router": trace["router"],
+                "route": trace["route"],
+                "model": model,
+                "format_check": trace["format_check"],
+                "gateway_latency_ms": trace["latency_ms"],
+                "round_trip_ms": round(elapsed * 1000),
+                "settings_version": trace.get("settings_version"),
+                "prompt_version": trace.get("prompt_version"),
+            }
+        )
         agreements += result["intent"] == intent
         route_agreements += trace["route"] == route
 
@@ -393,6 +420,10 @@ def main(argv=None):
     parser.add_argument(
         "--no-metrics", action="store_true", help="skip the Prometheus checks"
     )
+    parser.add_argument(
+        "--results-json",
+        help="write checks, routes, timings and version IDs here (no text)",
+    )
     args = parser.parse_args(argv)
     metrics_url, metrics_cmd, auto = args.metrics_url, args.metrics_cmd, False
     if args.no_metrics:
@@ -407,6 +438,21 @@ def main(argv=None):
     print(
         f"\n{results.passed} passed, {results.failed} failed, {results.skipped} skipped"
     )
+    if args.results_json:
+        with open(args.results_json, "w") as handle:
+            json.dump(
+                {
+                    "script": "e2e_check",
+                    "passed": results.passed,
+                    "failed": results.failed,
+                    "skipped": results.skipped,
+                    "versions": results.versions,
+                    "checks": results.checks,
+                    "requests": results.requests,
+                },
+                handle,
+                indent=2,
+            )
     return 1 if results.failed else 0
 
 

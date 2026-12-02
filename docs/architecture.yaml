@@ -250,7 +250,7 @@ components:
     title: Reports and artifacts
     owner: null
     items:
-      - todo: Pass/fail, routes, timings and version IDs saved by CI
+      - built: Pass/fail, routes, timings and version IDs saved by CI
       - todo: Evaluation reports
 
 layout:
