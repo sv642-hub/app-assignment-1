@@ -47,3 +47,25 @@ def match_intent(
         key=lambda pair: pair[0],
     )
     return (score, match) if score else (0, None)
+
+
+def other_matches(
+    intents: list[IntentConfig], message: str, answered: str
+) -> list[str]:
+    """Return the other intents whose keywords appear in the message.
+
+    Used to notice a second question. `answered` is the intent the reply
+    covers; it is left out. Best score first, config order on ties.
+    """
+    text = f" {words(message)} "
+    scored = [
+        (
+            sum(
+                len(words(k).split()) for k in item.keywords if f" {words(k)} " in text
+            ),
+            item.intent,
+        )
+        for item in intents
+        if item.intent != answered
+    ]
+    return [name for score, name in sorted(scored, key=lambda p: -p[0]) if score]

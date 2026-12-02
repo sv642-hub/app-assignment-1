@@ -8,6 +8,11 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
+- Chaos mode screen and run API (`/v1/faults/runs`): start a simulated fault for a set time and read detection, intervention and recovery times, failed replies and false interventions (#85). Test traffic comes only from a browser with the operator token; "Customers served again" counts only after the controller acts; the label-swap run needs the mock Jev.
+- Thumbs up and down on each reply: `POST /v1/requests/{id}/feedback` and two buttons in the chat. Only the rating is kept, never any text (#41).
+- A reply to a message with a second question now asks the customer to send that one separately (#38).
+- CI saves the smoke and end-to-end results (pass or fail per check, route, model, timings, settings and prompt version IDs) as the `smoke-e2e-results` artifact, and the published image digests as `published-image-results`. `smoke_compose.py` takes an optional results file and `e2e_check.py` a `--results-json` option.
+- `measure_recovery.py`: chaos scenarios F1–F5 (Postgres, restart, Prometheus, Jev down, Jev slow) and G1–G3 (slow, hung, bad-prompt model); F1–F3 need `--docker`.
 - The linear probe as an escalation scorer (`probe_live.py`): `VLLMProbeScorer` reads the small model's hidden state at the intent label from a separate vLLM pooling server (`compose.gpu-probe.yml`, `APP_PROBE_BASE_URL`) and applies the weights in `config/probe.json`; with `APP_ESCALATION_SIGNAL=probe` (or the operator route) it picks the messages to escalate, with its own threshold from the weights file, and a slow or failed probe leaves the small model's reply. `gateway_probe_latency_seconds` metric. `scripts/probe_live_fit.py` refits the weights. Off by default; the scoring server has not run yet, so do not turn it on with real Qwen.
 - Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
@@ -26,6 +31,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 - Start-at-boot systemd units for the CPU and GPU instances (#113).
 
 ### Changed
+- `get_physical_card` description now matches its PIN-retrieval dev examples. On the dev split, recall rose from 0/21 to 13/21 on Qwen3-4B and from 0/21 to 1/21 on Qwen3-1.7B. The option-set version changes from `labels-56bbb4503e71` to `labels-9d8ce218d535` (#174).
 - Dev tools moved from an optional extra to a `dev` dependency group:
   install with `uv sync --frozen`.
 

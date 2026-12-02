@@ -5,6 +5,7 @@ import Logo from "./Logo.jsx";
 const SCREENS = [
   { id: "chat", label: "Chat" },
   { id: "health", label: "Health" },
+  { id: "chaos", label: "Chaos mode" },
 ];
 
 // Behind the Settings button at the bottom of the sidebar.

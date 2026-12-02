@@ -29,6 +29,7 @@ from app_assignment_1.schemas import (
     ChatResponse,
     Intervention,
     MonitorSample,
+    Rating,
     ReleaseEvent,
 )
 
@@ -76,6 +77,15 @@ class Store(Protocol):
 
     async def recent_requests(self, limit: int) -> list[ChatResponse]:
         """Up to `limit` retained requests, newest first."""
+        ...
+
+    async def save_feedback(self, request_id: UUID, rating: Rating) -> None:
+        """Keep a thumbs up or down for a reply. One rating per request: a new
+        one replaces the old."""
+        ...
+
+    async def get_feedback(self, request_id: UUID) -> Rating | None:
+        """The rating saved for a reply, or None."""
         ...
 
     async def save_interventions(self, items: Sequence[Intervention]) -> None:
@@ -160,6 +170,7 @@ class MemoryStore:
         # Two per request, so this keeps about as many calls as requests.
         self.jev_assessments: deque[JevAssessment] = deque(maxlen=2 * limit)
         self.reply_checks: deque[ReplyCheck] = deque(maxlen=limit)
+        self.feedback: OrderedDict[UUID, Rating] = OrderedDict()
         # About two per request: a failure sample and a semantic one.
         self.monitor_samples: deque[MonitorSample] = deque(maxlen=4 * limit)
         self.monitor_sample_ids: set[UUID] = set()
@@ -203,6 +214,17 @@ class MemoryStore:
     async def recent_requests(self, limit: int) -> list[ChatResponse]:
         """Return the newest kept requests, newest first."""
         return list(self.requests.values())[::-1][:limit]
+
+    async def save_feedback(self, request_id: UUID, rating: Rating) -> None:
+        """Keep a rating, bounded like the request history."""
+        self.feedback[request_id] = rating
+        self.feedback.move_to_end(request_id)
+        while len(self.feedback) > self.limit:
+            self.feedback.popitem(last=False)
+
+    async def get_feedback(self, request_id: UUID) -> Rating | None:
+        """Return the kept rating, or None."""
+        return self.feedback.get(request_id)
 
     async def save_interventions(self, items: Sequence[Intervention]) -> None:
         """Keep interventions."""
@@ -444,6 +466,30 @@ class PostgresStore:
             )
             row = await cur.fetchone()
         return None if row is None else ChatResponse.model_validate(row[0])
+
+    async def save_feedback(self, request_id: UUID, rating: Rating) -> None:
+        """Insert or replace the rating for a request."""
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO reply_feedback (request_id, rating, updated_at)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (request_id)
+                DO UPDATE SET rating = EXCLUDED.rating,
+                              updated_at = EXCLUDED.updated_at
+                """,
+                (request_id, rating, datetime.now(UTC)),
+            )
+
+    async def get_feedback(self, request_id: UUID) -> Rating | None:
+        """Read the rating saved for a request, or None."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT rating FROM reply_feedback WHERE request_id = %s",
+                (request_id,),
+            )
+            row = await cur.fetchone()
+        return None if row is None else row[0]  # type: ignore[no-any-return]
 
     async def recent_requests(self, limit: int) -> list[ChatResponse]:
         """Read the newest requests, newest first."""
