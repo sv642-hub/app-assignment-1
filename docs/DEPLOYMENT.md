@@ -48,6 +48,7 @@ Newest first. Times are UTC.
 
 ### 2026-12-01
 
+- **GPU: #185 spike, `vllm-large` stopped from 23:48 to 00:35 (2026-12-02)**, agreed with Pavlos beforehand. A second Qwen3-1.7B with hidden-state extraction ran as its own Compose project, `probe-spike` (`compose.gpu-spike.yml`, loopback port 8003, as `exouser`), from 23:50 to 00:33, then was removed. `vllm-small` stayed up throughout. Two runs failed first, from a memory leak in the spike script (fixed in #186): the second reached 51 GB of the host's 58 GB before it was stopped at 00:25. Both vLLM servers stayed healthy. `/dev/shm/probe-spike` was emptied and removed. The probe checkout is on `spike/vllm-hidden-states`.
 - **Both: shelved overnight, unshelved at about 14:00.** The GPU host's private IP did not change. A large-model run started before the unshelve finished failed its first 152 calls; it was stopped and run again.
 - **GPU: `vllm-large` stopped from 14:08 to 14:23** for the probe's second pass, as on 2026-11-30, then healthy within a minute. The probe checkout on the volume is on `feat/probe-controls`; the first pass's files moved to `data/cache/probe/v1/`.
 - **CPU: a Qwen3-4B dev run** (`run_eval.py --target large`) in `~/eval-runner/eval/dev-large.jsonl`, for the probe's routing analysis.

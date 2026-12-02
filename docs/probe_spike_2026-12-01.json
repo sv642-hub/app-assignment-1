@@ -1,0 +1,125 @@
+{
+  "spike_run": {
+    "extract": true,
+    "layer_ids": [
+      15,
+      16,
+      17
+    ],
+    "of": "dev-small-completions.jsonl",
+    "concurrency": 4
+  },
+  "spike_vs_saved": {
+    "rows": 1985,
+    "same_completion": 0.8241813602015113,
+    "same_tokens": 0.8241813602015113,
+    "same_intent": 0.9954659949622167,
+    "confidence_gap": {
+      "median": 3.576266394134109e-07,
+      "p95": 0.04334179196640331,
+      "max": 0.1734703145887576
+    },
+    "confidence_gap_over_0_05": 0.04181360201511335
+  },
+  "latency_ms": {
+    "saved": {
+      "median": 403.65,
+      "p95": 565.2,
+      "max": 1388.3
+    },
+    "spike": {
+      "median": 825.5,
+      "p95": 1194.3,
+      "max": 1936.2
+    },
+    "control": {
+      "median": 392.05,
+      "p95": 563.0,
+      "max": 1525.7
+    }
+  },
+  "control_vs_saved": {
+    "rows": 400,
+    "same_completion": 0.8875,
+    "same_tokens": 0.8875,
+    "same_intent": 1.0,
+    "confidence_gap": {
+      "median": 0.0,
+      "p95": 0.0011499816685131004,
+      "max": 0.08651613537521086
+    },
+    "confidence_gap_over_0_05": 0.015
+  },
+  "spike_vs_saved_on_control_rows": {
+    "rows": 400,
+    "same_completion": 0.85,
+    "same_tokens": 0.85,
+    "same_intent": 0.9975,
+    "confidence_gap": {
+      "median": 4.5846990592846026e-07,
+      "p95": 0.046241320438498046,
+      "max": 0.1734703145887576
+    },
+    "confidence_gap_over_0_05": 0.0425
+  },
+  "files": {
+    "vectors": 1986,
+    "problems": {},
+    "file_tokens_minus_prompt_and_completion": {
+      "median": -1.0,
+      "p95": -1.0,
+      "max": -1.0
+    },
+    "token_ids_match_reply": 1.0,
+    "bytes": {
+      "median": 21468984.0,
+      "p95": 22034600.0,
+      "max": 26854632.0
+    },
+    "read_and_delete_ms": {
+      "median": 5.891228502150625,
+      "p95": 10.130438997293822,
+      "max": 49.305786000331864
+    },
+    "wait_for_write_ms": {
+      "median": 20.866247497906443,
+      "p95": 36.06348000175785,
+      "max": 53.74579800263746
+    }
+  },
+  "layers": {
+    "compared_rows": 1636,
+    "transformers": "model.layers.16",
+    "cosine_by_vllm_layer_id": {
+      "15": {
+        "median": 0.846841939690498,
+        "p95": 0.8675262521377756,
+        "max": 0.8813574185394463
+      },
+      "16": {
+        "median": 0.8827926758199017,
+        "p95": 0.9048798980591414,
+        "max": 0.9122135531149542
+      },
+      "17": {
+        "median": 0.9998437103523373,
+        "p95": 0.9998938245263274,
+        "max": 0.9999251393127172
+      }
+    },
+    "matching_layer_id": 17
+  },
+  "probe": {
+    "rows": 1985,
+    "note": "correctness is the spike reply's; transformers' vectors are of the saved reply, so the rows where the two replies differ are not like for like",
+    "auroc_on_vllm_activations": 0.9800133142780363,
+    "auroc_on_transformers_activations": 0.9794880721169702,
+    "auroc_token_confidence": 0.6822188223989316,
+    "logit_correlation": 0.9914342471934856,
+    "logit_gap": {
+      "median": 0.08784835969002236,
+      "p95": 0.2629599096200348,
+      "max": 15.126414907328629
+    }
+  }
+}

@@ -10,6 +10,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ### Added
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - `scripts/probe_gate.py`: reads Qwen3-1.7B activations at the intent label and the reply's end, picks the layer on train by cross-validation, and runs the probe gate on dev. The first real run passed on 2026-11-30 (probe AUROC 0.981 against 0.681 for token confidence; docs/PROBE.md, Result).
+- #185 spike: `compose.gpu-spike.yml` (a second Qwen3-1.7B with vLLM's hidden-state extraction, loopback only) and `scripts/spike_hidden_states.py`, which checks that extraction leaves replies unchanged and that the probe works on vLLM's own activations. Run on 2026-12-01: the probe scores AUROC 0.980 on vLLM's activations, but extraction doubles latency and changes replies slightly more than a rerun (docs/PROBE.md, Spike result).
 - `scripts/probe_gate.py` checks: refuses train and dev in the wrong order, runs not served by the small model, and a system prompt that differs from the run's; counts float16 overflows apart from replies with no label.
 - `scripts/probe_gate.py` controls: the probe before the reply, token confidence candidates from the model's logits, the intent prior, AUROC within each intent, the escalation curve and, with `--large`, routing to Qwen3-4B; `--probe-out` saves the probe.
 - Optional second Jev call that checks each reply, off by default (#133).
