@@ -355,9 +355,30 @@ def test_an_outcome_from_an_older_canary_is_not_counted(tmp_path):
     settings = make_settings(tmp_path)
     gateway = Gateway(settings, MockJevRouter(settings.intents_path))
     gateway.releases.apply(gateway.releases.plan_canary(SMALL, "v3-good", 10, "test"))
+    older = gateway.releases.backends[SMALL]
     for _ in range(10):
-        gateway._canary_outcome(SMALL, "v2-bad-format", failed=True)
+        gateway._canary_outcome(older, "v2-bad-format", failed=True)
     assert gateway.releases.state[SMALL].canary == "v3-good"
+    assert gateway.canary_guards[SMALL].outcomes == deque()
+
+
+def test_an_outcome_from_a_stopped_canary_is_not_counted_after_a_restart(tmp_path):
+    settings = make_settings(tmp_path)
+    gateway = Gateway(settings, MockJevRouter(settings.intents_path))
+    gateway.releases.apply(
+        gateway.releases.plan_canary(SMALL, "v2-bad-format", 10, "t")
+    )
+    _, _, is_canary = gateway.releases.pick(SMALL, 0)
+    old = gateway.releases.canary_backends[SMALL]
+    assert old is not None and is_canary
+    # The same version is stopped and started again while a call is in flight.
+    gateway.releases.apply(gateway.releases.plan_canary_stop(SMALL, "t", "operator"))
+    gateway.releases.apply(
+        gateway.releases.plan_canary(SMALL, "v2-bad-format", 10, "t")
+    )
+    for _ in range(10):
+        gateway._canary_outcome(old, "v2-bad-format", failed=True)
+    assert gateway.releases.state[SMALL].canary == "v2-bad-format"
     assert gateway.canary_guards[SMALL].outcomes == deque()
 
 

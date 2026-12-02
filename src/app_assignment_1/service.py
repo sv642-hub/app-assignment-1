@@ -1256,7 +1256,7 @@ class Gateway:
             )
             if canary is not None:
                 # Not the controller's business: only the canary is judged.
-                self._canary_outcome(name, canary, failed=True)
+                self._canary_outcome(backend, canary, failed=True)
                 return None, action, False, generation
             # No await from here to the return: the check and the record see
             # one release state, without holding a lock on the reply path.
@@ -1308,14 +1308,20 @@ class Gateway:
         )
         return generated, action, False, generation
 
-    def _canary_outcome(self, name: BackendName, version: str, failed: bool) -> None:
+    def _canary_outcome(self, backend: Backend, version: str, failed: bool) -> None:
         """Count one canary call. If the canary is failing, stop it: the model
         keeps serving its release to every request. Like the controller's
         rollbacks, the stop applies at once and is saved with the next
         interventions. No await: the check and the stop see one release state,
         so a call that started on an older canary is not counted against a
-        newer one."""
-        if self.releases.state[name].canary != version:
+        newer one. `backend` is the canary copy the request picked; starting
+        a canary makes a new copy, so a late result from a stopped canary is
+        dropped even when the same version is started again."""
+        name = backend.config.name
+        if (
+            self.releases.state[name].canary != version
+            or self.releases.canary_backends[name] is not backend
+        ):
             return
         if not self.canary_guards[name].record(version, failed):
             return
@@ -1431,7 +1437,7 @@ class Gateway:
             and self.releases.generation[backend.config.name] == generation
         )
         if canary is not None:
-            self._canary_outcome(backend.config.name, canary, bool(format_errors))
+            self._canary_outcome(backend, canary, bool(format_errors))
         # The trace reports validation of the original generated reply.
         if current:
             action = (
