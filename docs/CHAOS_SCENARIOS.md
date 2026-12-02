@@ -93,19 +93,19 @@ The controller checks from the 5th call, when the window holds only 5 calls. So 
 
 | # | Scenario | Inject | Expected | Hook |
 |---|---|---|---|---|
-| F1 | Postgres down | `docker compose stop postgres` for 1 minute | Customers still get replies, but none are saved. Latency rises by up to 2 s per save, more as saves queue. History is back when Postgres is | existing |
-| F2 | Gateway restart during a disable | B2, then `docker compose restart gateway` during the cooldown | The disable is forgotten, and the faulty model is used again at once. **A known gap**, because monitor state is in memory; the diagram already says so | existing |
-| F3 | Prometheus down | `docker compose stop prometheus` | No effect on customers. Only the metrics have a gap | existing |
-| F4 | Jev down | Jev calls fail or time out | The breaker opens after 5 failures, and the rule router answers. Closes after 30 s. Verness owns the router | new |
-| F5 | Jev slow | Jev answers after 2.5 s | Every call hits the 2 s timeout, so the same as F4, but each request waits 2 s first | new |
+| F1 | Postgres down | `docker compose stop postgres` for 1 minute (`--docker`) | Customers still get replies, but none are saved. Latency rises by up to 2 s per save, more as saves queue. History is back when Postgres is. The script counts, after Postgres is back, how many of the replies sent while it was stopped `/v1/requests/{id}` finds. Meaningful only on the Postgres store: the memory store saves them all | existing |
+| F2 | Gateway restart during a disable | B2, then `docker compose restart gateway` (`--docker`) during the cooldown, then the same fault again (faults set through `/v1/faults` are lost on a restart) | **Measured, not asserted.** With Postgres, the cooldown resumes and the large model answers (`disable_survived_restart` true, no bad replies). With the memory store the disable is forgotten and the faulty model answers at once, then is disabled again after 5 more calls. That is **the known gap**: the monitor state is in memory unless there is a store (docs/MONITORING.md, Per process). The run passes either way, since which one you get depends on the store | existing |
+| F3 | Prometheus down | `docker compose stop prometheus` for 1 minute (`--docker`) | No effect on customers. Only the metrics have a gap | existing |
+| F4 | Jev down | `/v1/faults/jev` `outage`, rate 1 | Each failed call falls back to the rule router, so customers see no 503. The breaker opens after 5 failures (read from `/v1/health`) and closes about 30 s after the clear. No Qwen model is disabled. Verness owns the router | existing |
+| F5 | Jev slow | `/v1/faults/jev` `slow`, rate 1, 2.5 s | Every call hits the 2 s timeout, so the same as F4, but each request waits 2 s first until the breaker opens; the script reports latency before and after it opens | existing |
 
 ### G. New fault hooks
 
 | # | Scenario | Inject | Expected | Hook |
 |---|---|---|---|---|
-| G1 | Slow model | Small model replies after 20 s | Answers, inside the 30 s first-model budget. Latency only; no disable, because slow isn't a failure | new |
-| G2 | Hung model | Small model replies after 40 s | Cut off at 30 s, then the large model gets the remaining 15 s. Counts as a failed call | new |
-| G3 | Bad prompt | Every reply is a well-formed `unknown` | Passes the format check, so the failure monitor sees nothing. The semantic monitor sees it disagree with Jev. This is the diagram's "Bad prompt" todo | new |
+| G1 | Slow model | `slow`, rate 1, small, 3 s | Answers, under the 6 s per-attempt cap (`APP_ATTEMPT_TIMEOUT_SECONDS`). Latency only; no disable, because slow isn't a failure. The script reports the added latency. (The first version of this plan used 20 s against a 30 s budget; the cap is 6 s now, and a slow call over it is a timeout, as in G2) | existing |
+| G2 | Hung model | `hang`, rate 1, small | Each call is cut off at 6 s and the large model answers. Three timeouts in a row (`APP_MONITOR_TIMEOUT_STREAK`) disable the small model, in about 18 s, with no apology to customers | existing |
+| G3 | Bad prompt | `bad_prompt`, rate 1, small, semantic actions on | Every reply is a well-formed `unknown`. It passes the format check, so the failure monitor sees nothing; the semantic monitor sees it disagree with Jev and disables the model (the run fails if the failure monitor did it). Skipped without semantic actions and a baseline, like B3 | existing |
 
 ### H. Real models
 
@@ -119,13 +119,13 @@ These are the faults that matter in deployment, and they belong to the GPU host.
 | H4 | One server restarts while the other runs | Restart `vllm-large` alone | It may fail its memory check, because the margin is about 0.02 GiB, and stay down. The real version of D1's half. Fix: restart both together | real |
 | H5 | Real format failures | None: run normal traffic | Measured on the full test set (README, [Results on the real models](../README.md#results-on-the-real-models)). On November 26, 25 of 3,080 small replies (0.8%) and 1 large reply failed the check, the small model's on `pending_transfer` and `wrong_amount_of_cash_received`. On November 29, on main, 27 small (0.9%) and 0 large; with #161's schema (merged November 30), 0 and 0. That is far below the 50% a disable needs. Not measured: whether traffic on one of those two intents trips the controller on its own | real |
 
-That's 33 scenarios. 23 need only what exists today, 5 need a new fault hook, and 5 need the real models.
+That's 33 scenarios. 28, groups A to G, need only what exists today and are in `scripts/measure_recovery.py`; 5 (H) need the real models. F1 to F3 run Docker commands, so they run only with `--docker` (and `--compose-file` for the stack's files), on the machine that runs the stack; without it the script skips them. Not measured yet: none of F and G has run against a stack, only in process in `tests/test_measure_recovery.py`.
 
 ## Order
 
 1. ~~After #104 merges: add A, B4–B5, C, D and E to its script as named scenarios.~~ Done, and run once on a local stack (C ten times). More runs of C2 and C5 would narrow their rates.
-2. **F1–F3** are Docker commands around the same measurement loop.
-3. **New hooks for G1–G3**, in `MockBackend` and `/v1/faults`. These are Pavlos's. F4–F5 need a fault in the Jev mock, so check with Verness first.
+2. ~~**F1–F3** are Docker commands around the same measurement loop.~~ Built (`--docker`); not run on a stack yet.
+3. ~~**G1–G3 and F4–F5**: the hooks exist (`hang`, `slow`, `bad_prompt`, `/v1/faults/jev`).~~ Built in `scripts/measure_recovery.py`; not run on a stack yet.
 4. **H**, once Verness has the gateway calling vLLM.
 
 ## Measured on November 27, 2026
@@ -174,7 +174,7 @@ The tests in `tests/test_measure_recovery.py` check the same rules in process, w
 
 - **C2:** ~~should `APP_MONITOR_MIN_SAMPLES` rise to 10?~~ Measured: the 30% trips all came with a full window, so the minimum is not what causes them. If 30% faults should never disable a model, that needs a longer window or a higher threshold. Sebastian owns the monitor.
 - **D4:** ~~should the kept model's window be cleared when the other model is usable again?~~ Done in #144; see the D4 note under the measurements.
-- **F2:** losing state on restart is known. Is it acceptable for this release, or should disables be saved to Postgres and read back at start? It's the gateway's and the monitor's call.
+- **F2:** ~~losing state on restart~~. With Postgres, #100 restores windows, cooldowns and holds, so the gap is left for the memory store (tests and native runs), where it is expected. F2 measures which one a stack gives.
 - **H5:** ~~real format failures may be common enough to matter more than any injected fault~~. Not on the full test set: 0.8% and 0.03% on November 26, 0.9% and 0% on November 29, and none with #161's schema. The small model's earlier failures sat on two intents, and the schema removes them; a burst of real format failures is untested.
 
 ## Measured on December 2, 2026: H3 on the real models
