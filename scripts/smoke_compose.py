@@ -1,4 +1,7 @@
-"""Run against the public proxy: python scripts/smoke_compose.py [base_url].
+"""Run against the public proxy: smoke_compose.py [base_url [results.json]].
+
+With a second argument, writes the routes, timings and version IDs (no message
+or reply text) to that file, also when a check fails.
 
 Reads the modes from /v1/health and checks what each one should give, so it
 passes on the all-mock stack (CI) and on the testers' stack (real Jev):
@@ -12,11 +15,24 @@ passes on the all-mock stack (CI) and on the testers' stack (real Jev):
   printed, not checked.
 """
 
+import atexit
 import json
 import sys
 from urllib.request import Request, urlopen
 
 base = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
+results_path = sys.argv[2] if len(sys.argv) > 2 else None
+report = {"script": "smoke_compose", "passed": False, "requests": []}
+
+
+def write_report():
+    """Save the report to the results file, if one was asked for."""
+    if results_path:
+        with open(results_path, "w") as handle:
+            json.dump(report, handle, indent=2)
+
+
+atexit.register(write_report)
 
 
 def fetch(path, payload=None):
@@ -36,6 +52,12 @@ for path in ["/docs", "/openapi.json", "/v1/health"]:
     assert fetch(path), path
 health = json.loads(fetch("/v1/health"))
 assert "controller" in health
+report["versions"] = {
+    "settings_version": health.get("settings_version"),
+    "prompt_version": health.get("prompt_version"),
+    "mode": health.get("mode"),
+    "jev_mode": health.get("jev_mode"),
+}
 jev_real = health.get("jev_mode") == "real"
 qwen_real = health.get("mode") == "real"
 model_for_route = {b["route"]: b["name"] for b in health["backends"]}
@@ -75,10 +97,23 @@ for message, intent, mock_model in [
         if intent == "unknown":
             assert trace["reply_source"] == "no_match", result
     assert json.loads(fetch("/v1/requests/" + result["id"])) == result
+    report["requests"].append(
+        {
+            "intent": result["intent"],
+            "router": trace["router"],
+            "route": trace["route"],
+            "model": trace["model"],
+            "format_check": trace["format_check"],
+            "gateway_latency_ms": trace["latency_ms"],
+            "settings_version": trace.get("settings_version"),
+            "prompt_version": trace.get("prompt_version"),
+        }
+    )
     got = "" if result["intent"] == intent else f" (expected {intent})"
     print(
         f"PASS: {result['intent']}{got} -> {trace['model']} via {trace['router']}, "
         f"{trace['route']} route, format {trace['format_check']} "
         f"({trace['latency_ms']} ms)"
     )
+report["passed"] = True
 print("PASS: frontend, docs, health, chat and history through " + base)
