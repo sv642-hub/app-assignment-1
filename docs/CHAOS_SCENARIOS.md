@@ -187,5 +187,20 @@ A separate stack on the CPU instance, main at `8f486d8`, real Jev and real Qwen,
 - The controller disabled nothing. Each failure window still held 14 healthy samples from before the restart (the windows are rebuilt from Postgres), so the failure rate was 6 of 20 (0.3), under the 0.5 threshold. Disabling both models would change nothing for customers anyway.
 - With the right key, the stack was back in 8 s: `/v1/ready` 200 and the next chat 200.
 
-H1, H2 and H4 need commands on the GPU host and were not run.
+## Measured on December 2, 2026: H1, H2 and H4 on the real models
+
+The same `live-dev` stack, real Jev and real Qwen, default controller settings (window 20, 5 samples minimum, 50% threshold, 60 s cooldown). A probe sent one chat every 5 s (2 of 3 standard, 1 complex) and read `/v1/ready`. The testers' stack uses the same GPU servers and had no traffic in the 24 hours before. Each scenario ran once. Times are UTC.
+
+| # | What was done | Chats | Result |
+| --- | --- | --- | --- |
+| baseline | nothing | 28 | all 200; small 19, large 9; p50 481 ms |
+| H1 | `docker compose stop vllm-small` at 07:53:14, `start` at 07:56:15 | 124 | all 200, all from the large model; p50 about 810 ms, max 2.2 s. The controller disabled the small model at 07:54:29 (75 s; 10 of 20 calls failed) |
+| H1 restart | the small server started alone | | **It never came back.** vLLM refused to start: 6.43 GiB free, 6.6 GiB needed (`gpu_memory_utilization` 0.33), because the running large server held its memory. Docker restarted it 14 times in about 7 minutes. Each 60 s cooldown re-enabled the small model, 5 failed calls disabled it again: 7 cycles |
+| H2 | `systemctl restart smart-gateway-gpu` at 08:03:34: both servers down, then started in order | 35 | 18 chats got 503, 17 got 200. The first 200 came 95 s in, once the small server was up; the unit finished at 178 s. This is also the fix for the H1 restart |
+| H4 | `docker restart` of the large server alone at 08:06:42 | 9 | all 200 from the small model. The large server was healthy again in 43 s, with no memory error |
+
+What it shows:
+- **Losing one server is invisible to customers** as long as the other runs: the gateway falls back on the same request, and the cost is latency (p50 481 to about 810 ms).
+- **The memory risk is real, but on the small server.** The plan expected `vllm-large` to fail on a lone restart. In this run, the large one restarted alone without trouble and the small one could not. One run each, so either may fail on another day. The safe recovery for either server is to restart both through the unit (H2), at the cost of about 95 s of 503s.
+- **The controller cycles against a dead server.** It re-enables after each cooldown, so it spends 5 failed calls per minute rediscovering the outage. Each failed call falls back within the same request, so customers did not see errors. No alert fired, because no Alertmanager exists yet.
 

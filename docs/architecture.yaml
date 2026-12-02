@@ -233,7 +233,7 @@ components:
       - built: Tester walkthrough for outage and bad format
       - built: "Demo script (docs/CHAOS_DEMO.md); recovery times over many runs (mocks)"
       - built: "Scenarios A-E (20), measured on a local stack (mocks)"
-      - todo: "F-G, H1, H2, H4 (H3 done, real)"
+      - todo: "F-G (H done on real models)"
 
   evaluation:
     title: Offline evaluation harness
