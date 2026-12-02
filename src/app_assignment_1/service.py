@@ -18,7 +18,12 @@ from pydantic import TypeAdapter, ValidationError
 from app_assignment_1.backends import Backend, MockBackend
 from app_assignment_1.breaker import CircuitBreaker
 from app_assignment_1.chaos import ChaosRuns
-from app_assignment_1.config import Settings, settings_version
+from app_assignment_1.confidence import EscalationScorer
+from app_assignment_1.config import (
+    Settings,
+    initial_escalation_signal,
+    settings_version,
+)
 from app_assignment_1.intents import load_intents, other_matches
 from app_assignment_1.jev import REPLY_MARKER, TypeSafeJevRouter
 from app_assignment_1.labels import UNKNOWN, load_labels
@@ -45,6 +50,9 @@ from app_assignment_1.schemas import (
     BackendName,
     BackendReply,
     ChatResponse,
+    EscalationRequest,
+    EscalationSignal,
+    EscalationState,
     FaultRequest,
     JevFaultConfig,
     JevFaultRequest,
@@ -101,6 +109,10 @@ class DeadlineExceeded(BackendUnavailable):
 
 class LastUsableBackend(Exception):
     """An operator asked to disable the only backend still answering."""
+
+
+class NoProbeScorer(Exception):
+    """The probe signal was asked for, but no probe scorer is installed."""
 
 
 class NotAMock(Exception):
@@ -240,8 +252,11 @@ class Gateway:
         self.rule_router = RuleRouter(settings.rule_router_complex_min_words)
         self.request_deadline = settings.request_deadline_seconds
         self.alternate_reserve = settings.alternate_reserve_seconds
-        self.escalation_enabled = settings.escalation_enabled
+        # The escalation setting in force; set_escalation changes it at run time.
+        self.escalation_signal: EscalationSignal = initial_escalation_signal(settings)
         self.escalation_threshold = settings.escalation_threshold
+        self.escalation_probe_threshold = settings.escalation_probe_threshold
+        self.probe_scorer: EscalationScorer | None = None
         self.jev_timeout = settings.jev_timeout_seconds
         self.attempt_timeout = settings.attempt_timeout_seconds
         self.jev_input_price = settings.jev_input_price_per_million_usd
@@ -497,13 +512,98 @@ class Gateway:
     def _settings_version(self) -> str:
         """The models' live config stands in for backends.json, so a fault
         set through /v1/faults gives later requests a new ID."""
-        s = self.settings
+        # The escalation setting can change at run time, so it goes in the ID
+        # as it is now, not as the settings were at startup.
+        s = self.settings.model_copy(
+            update={
+                "escalation_signal": self.escalation_signal,
+                "escalation_threshold": self.escalation_threshold,
+                "escalation_probe_threshold": self.escalation_probe_threshold,
+            }
+        )
         return settings_version(
             s,
             (s.intents_path, s.labels_path, s.policy_cards_path),
             [b.config.model_dump(mode="json") for b in self.backends],
             prompt_version=self.prompt_version,
         )
+
+    def install_probe_scorer(self, scorer: EscalationScorer) -> None:
+        """Make the `probe` escalation signal available. Call it at startup,
+        before requests; the signal still has to be chosen with the setting or
+        set_escalation."""
+        self.probe_scorer = scorer
+
+    def escalation_state(self) -> EscalationState:
+        """The escalation setting now in force."""
+        return EscalationState(
+            signal=self.escalation_signal,
+            token_confidence_threshold=self.escalation_threshold,
+            probe_threshold=self.escalation_probe_threshold,
+            probe_available=self.probe_scorer is not None,
+        )
+
+    def set_escalation(self, request: EscalationRequest) -> EscalationState:
+        """Change the escalation signal (and its threshold) while it runs.
+        Lost on restart; the settings give the startup value. Raises
+        NoProbeScorer for `probe` when no scorer is installed."""
+        if request.signal == "probe" and self.probe_scorer is None:
+            raise NoProbeScorer
+        if request.threshold is not None:
+            if request.signal == "probe":
+                self.escalation_probe_threshold = request.threshold
+            else:
+                self.escalation_threshold = request.threshold
+        self.escalation_signal = request.signal
+        self.settings_version = self._settings_version()
+        logger.info(
+            "Operator set escalation signal {} (token threshold {}, probe "
+            "threshold {}): {}",
+            request.signal,
+            self.escalation_threshold,
+            self.escalation_probe_threshold,
+            request.reason,
+        )
+        return self.escalation_state()
+
+    async def _escalation_score(
+        self, generated: BackendReply, message: str, start: float
+    ) -> tuple[float | None, float, EscalationSignal | None, bool]:
+        """Score a passed small-model reply for escalation.
+
+        Returns the score, the threshold it is compared with, the signal that
+        made it, and whether the signal failed (probe on, no score because it
+        raised, timed out or is not installed). Token confidence is also
+        observed for the histogram whatever the signal, so the shadow data
+        stays comparable."""
+        token = getattr(generated, "label_confidence", None)
+        if token is not None:
+            self.metrics.escalation_score.observe(token)
+        if self.escalation_signal != "probe":
+            if token is None:
+                return None, self.escalation_threshold, None, False
+            return token, self.escalation_threshold, "token_confidence", False
+        threshold = self.escalation_probe_threshold
+        scorer = self.probe_scorer
+        if scorer is None:
+            return None, threshold, None, True
+        remaining = self.request_deadline - (perf_counter() - start)
+        limit = max(0.0, min(self.attempt_timeout, remaining))
+        probe_start = perf_counter()
+        try:
+            value = await asyncio.wait_for(scorer.score(message, generated), limit)
+        except Exception as exc:  # a broken probe must not fail the request
+            logger.warning("Probe scorer failed: {}", type(exc).__name__)
+            self.metrics.probe_latency.labels(
+                "timeout" if isinstance(exc, TimeoutError) else "error"
+            ).observe(perf_counter() - probe_start)
+            return None, threshold, None, True
+        self.metrics.probe_latency.labels(
+            "ok" if value is not None else "no_input"
+        ).observe(perf_counter() - probe_start)
+        if value is None or not 0 <= value <= 1:
+            return None, threshold, None, value is not None
+        return value, threshold, "probe", False
 
     def _run_settings(self) -> RunSettings:
         """The controller and semantic settings a chaos run saves."""
@@ -1680,22 +1780,27 @@ class Gateway:
             canary_of(backend),
         )
         escalation_score: float | None = None
+        escalation_signal: EscalationSignal | None = None
+        escalation_threshold = self.escalation_threshold
+        score_failed = False
         escalated = False
         if backend.config.route == "standard" and not shaped.format_errors:
-            escalation_score = getattr(generated, "label_confidence", None)
-        if escalation_score is not None:
-            self.metrics.escalation_score.observe(escalation_score)
-        if (
-            escalation_score is not None
-            and escalation_score < self.escalation_threshold
-        ):
+            (
+                escalation_score,
+                escalation_threshold,
+                escalation_signal,
+                score_failed,
+            ) = await self._escalation_score(generated, message, start)
+        if score_failed:
+            self.metrics.escalations.labels("score_failed").inc()
+        if escalation_score is not None and escalation_score < escalation_threshold:
             # The small model looks unsure: the large model answers too, if it
             # can, within the time left. Its reply is used only if it passes
             # the format check; otherwise the customer keeps the small reply.
             # The large model of the version this request is on.
             large = next(b for b in backends if b is not backend)
             remaining = self.request_deadline - (perf_counter() - start)
-            if not self.escalation_enabled:
+            if self.escalation_signal == "off":
                 outcome = "shadow"
             elif large in tried or not self.usable(large):
                 outcome = "large_unusable"
@@ -1780,6 +1885,7 @@ class Gateway:
                 prompt_version=self.prompt_version,
                 escalation_score=escalation_score,
                 escalated=escalated,
+                escalation_signal=escalation_signal,
             ),
         )
         trace = response.trace

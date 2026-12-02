@@ -46,6 +46,9 @@ class BackendReply(StrictModel):
     policy_facts: list[str]
 
 
+EscalationSignal = Literal["off", "token_confidence", "probe"]
+
+
 class Trace(StrictModel):
     # jev: the real TypeSafe Jev answered the route question.
     """How a request was routed and answered, shown under Show details."""
@@ -89,6 +92,8 @@ class Trace(StrictModel):
     # The large model answered because the small model's score was below the
     # threshold.
     escalated: bool = False
+    # Which signal produced escalation_score; None when there was no score.
+    escalation_signal: EscalationSignal | None = None
 
 
 class ChatResponse(StrictModel):
@@ -245,6 +250,26 @@ class JevFaultRequest(StrictModel):
         if (self.fault == "slow") != (self.seconds is not None):
             raise ValueError("seconds is required for slow and only allowed for slow")
         return self
+
+
+class EscalationRequest(StrictModel):
+    """Pick the escalation signal while the gateway runs. `threshold` is for
+    the chosen signal (the probe has its own); left out, it is kept."""
+
+    signal: EscalationSignal
+    threshold: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    # Saved in the log; never put customer data here.
+    reason: str = Field(default="operator request", min_length=1, max_length=200)
+
+
+class EscalationState(StrictModel):
+    """The escalation setting now in force."""
+
+    signal: EscalationSignal
+    token_confidence_threshold: float = Field(ge=0, le=1)
+    probe_threshold: float = Field(ge=0, le=1)
+    # Whether a probe scorer is installed; without one, `probe` cannot be chosen.
+    probe_available: bool
 
 
 class OperatorRequest(StrictModel):

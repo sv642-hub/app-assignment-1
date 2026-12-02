@@ -2,7 +2,7 @@
 
 The probe reads Qwen3-1.7B activations and estimates whether the model's output is correct. Under the proposed label (see "Proposed decisions"), that means whether it classified the message's intent correctly, and reply quality would stay with the format checks and the judge. The probe has to beat the model's own token-probability confidence on the dev set (see "Probe gate" in `docs/TEAM_PLAN.md`). Until it does, it stays out of the live system.
 
-**Status: the gate passed on 2026-11-30, offline** (see "Result"). `src/app_assignment_1/probe.py` holds the gate, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). `scripts/run_probe.py` (#181) runs the activation smoke test and a smaller gate recipe (see "Which runner"). The probe is not in the live system, the gateway imports none of these modules, and the gateway's escalation still uses token confidence.
+**Status: the gate passed on 2026-11-30, offline** (see "Result"). `src/app_assignment_1/probe.py` holds the gate, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). `scripts/run_probe.py` (#181) runs the activation smoke test and a smaller gate recipe (see "Which runner"). The offline modules do not run in the gateway. The live probe (`probe_live.py`, see "Live probe") is an optional escalation scorer, off by default and not ready for real Qwen: its scoring server has never run, and the GPU memory change is Pavlos's decision.
 
 ## How it fits together
 
@@ -44,7 +44,7 @@ The standard error is about 0.2 to 0.3 points at 4,000 runs and 0.5 at 2,000. So
 
 ## Live escalation (token confidence for now)
 
-The gateway can already escalate a message from the small model to the large one when the small model looks unsure (`confidence.py`, README "Escalation"). It is off by default. Today the score is token confidence: the joint probability of the intent label's tokens, from vLLM's logprobs. These are raw probabilities, before the JSON schema constrains the output, as vLLM returns them by default. The probe would replace that score only if it passes the gate below. The 0.5 threshold is a placeholder until the escalation curve on dev data picks one.
+The gateway can already escalate a message from the small model to the large one when the small model looks unsure (`confidence.py`, README "Escalation"). It is off by default. Today the score is token confidence: the joint probability of the intent label's tokens, from vLLM's logprobs. These are raw probabilities, before the JSON schema constrains the output, as vLLM returns them by default. The probe would replace that score only if it passes the gate below. The gateway has a place for it: `APP_ESCALATION_SIGNAL=probe` (or `POST /v1/operator/escalation` at run time) uses a scorer that implements `EscalationScorer` (`confidence.py`: `async score(message, reply) -> float | None`, low means unsure) and is given to `Gateway.install_probe_scorer`. The probe scorer (see Live probe below) is installed when `APP_PROBE_BASE_URL` is set; without it the `probe` signal is refused. The 0.5 threshold is a placeholder until the escalation curve on dev data picks one.
 
 ## Collecting the dev data
 
@@ -220,10 +220,34 @@ Run on the GPU host from 23:50 to 00:33 UTC: all 1,986 usable dev replies throug
 
 Against the rule set before the run (extraction changes replies no more than the control does), **option A does not pass as is**: the replies change somewhat more, and latency doubles. The probe itself carries over to the serving path exactly. How to move ahead is for the team to decide in #185.
 
+## Live probe: an escalation scorer
+
+The probe is the `probe` escalation signal (`src/app_assignment_1/probe_live.py`). Set `APP_ESCALATION_SIGNAL=probe` and `APP_PROBE_BASE_URL` (the scoring server, below), or switch at run time with `POST /v1/operator/escalation` (see the escalation setting above). `VLLMProbeScorer` implements `EscalationScorer` and is installed with `Gateway.install_probe_scorer` when the URL is set. It scores each small-model reply that passed the format check, on the request path, inside the escalation time limit (`APP_PROBE_TIMEOUT_SECONDS`, default 1 s, and never more than the attempt limit). Below the probe's threshold the large model answers too; if the probe is slow, down or has no token IDs, the customer keeps the small model's reply. The threshold is `APP_ESCALATION_PROBE_THRESHOLD`, or the weights file's when that is unset (it escalated 30% of dev replies). `gateway_probe_latency_seconds{status}` times each score. There is no probe on the all-mock stack; tests install a mock scorer.
+
+A first version of this work also scored replies in the background next to Jev's intent answer (`probe_scores` table) and let the probe decide escalation only while Jev was out. That was left out here so the gateway keeps one escalation setting; it can come back as a follow-up.
+
+**How the score is made.** Option C from #185: a separate vLLM server in pooling mode (`compose.gpu-probe.yml`, `vllm-probe`). The small model's server returns its prompt and reply token IDs (`return_token_ids`, asked for whenever `APP_PROBE_BASE_URL` is set; checked against v0.33.0 on 2026-12-01). The gateway sends the prompt's IDs and the reply's up to the intent label's last token to `/v1/embeddings`, and LAST pooling returns that token's hidden state. The model is causal, so this is the state the small model had there. The gateway applies the 2,048 weights in `config/probe.json` itself. No text is sent, and the served models are not changed, so their replies and latency are not either.
+
+**The probe for that server.** vLLM's pooling runner returns a hidden state after the model's final RMSNorm. `scripts/probe_live_fit.py normalize` applies that norm (weights from the pinned checkpoint) to the saved train and dev activations, `probe_gate.py gate` fits and judges the probe on them, and `probe_live_fit.py export` writes `config/probe.json`. Run 2026-12-02 on the GPU host's CPU:
+
+| Layer | Train CV AUROC | Dev AUROC (95% interval) | Token confidence | Threshold (30% of dev escalated) |
+|---|---|---|---|---|
+| 16 (server cut to 17 layers) | 0.980 | 0.981 (0.976–0.986) | 0.681 | 0.051 |
+| 27 (the full model's last layer) | 0.976 | 0.980 (0.975–0.985) | 0.681 | 0.046 |
+
+Both pass the gate; the normalization changed nothing measurable. `config/probe.json` is layer 16; `config/probe-layer27.json` is the fallback if vLLM will not load the model cut to 17 layers. The threshold is the score below which 30% of dev replies fall, the share that matched the large model answering everything (#185). The weights file is refused at startup if its gate did not pass.
+
+**Not yet run.** The scoring server has not started anywhere. Before `APP_ESCALATION_SIGNAL=probe` goes on with real Qwen, a spike must show, on the GPU host:
+
+1. that v0.33.0 loads Qwen3-1.7B with `--hf-overrides '{"num_hidden_layers": 17}'` in the pooling runner (else use layer 27);
+2. that its vectors match transformers' normalized layer 16 on saved dev replies (cosine near 1), and the probe's AUROC on them;
+3. its latency with prefix caching (the 1,670-token system prompt is shared), against the 1 s limit;
+4. its memory. 0.33 + 0.54 for the served models leaves about 0.4 GiB, so their shares must come down first. That is Pavlos's decision.
+
 ## Still to build
 
 - A classifier on the message text alone (no model), and a hand check of a sample of the wrong cases.
-- The probe in the live path: activations from the serving path, which vLLM does not return.
+- The scoring server spike below, then the live probe with real Qwen.
 
 ## Proposed decisions
 

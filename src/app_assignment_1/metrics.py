@@ -61,7 +61,8 @@ AUTH_FAILURE_REASONS = ("operator_disabled", "missing_or_wrong_token")
 # escalated: the large model's reply was used. shadow: escalation is off, so
 # the small reply was kept. large_unusable, no_time, large_failed and
 # large_format_failed: the large model could not be used, so the small reply
-# was kept.
+# was kept. score_failed: the probe signal is on but gave no score (it raised,
+# timed out or is not installed), so the small reply was kept.
 ESCALATION_OUTCOMES = (
     "escalated",
     "shadow",
@@ -69,7 +70,11 @@ ESCALATION_OUTCOMES = (
     "no_time",
     "large_failed",
     "large_format_failed",
+    "score_failed",
 )
+
+
+PROBE_STATUSES = ("ok", "no_input", "timeout", "error")
 
 
 class GatewayMetrics:
@@ -291,6 +296,17 @@ class GatewayMetrics:
         )
         for outcome in ESCALATION_OUTCOMES:
             self.escalations.labels(outcome)
+        self.probe_latency = Histogram(
+            "gateway_probe_latency_seconds",
+            "Time of one probe score on the request path (the `probe` "
+            "escalation signal), by status: ok, no_input (the reply had "
+            "nothing to score), timeout or error.",
+            ["status"],
+            buckets=LATENCY_BUCKETS,
+            registry=self.registry,
+        )
+        for status in PROBE_STATUSES:
+            self.probe_latency.labels(status)
         self.registry.register(_GatewayStateCollector(gateway))
 
     def render(self) -> bytes:
