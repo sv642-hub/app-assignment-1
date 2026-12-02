@@ -558,3 +558,90 @@ class HealthResponse(StrictModel):
     prompt_version: str | None = None
     semantic: list[SemanticStatus]
     semantic_rules: SemanticRules
+
+
+RunEventKind = Literal[
+    "fault_started",
+    "unhealthy",
+    "semantic_status",
+    "intervention",
+    "recovered",
+    "fault_ended",
+]
+RunEndReason = Literal["duration", "stopped"]
+
+
+class RunEvent(StrictModel):
+    """One thing that happened during a chaos run, on the run's own clock."""
+
+    at: datetime
+    seconds: float = Field(ge=0)
+    kind: RunEventKind
+    model: BackendName | None = None
+    detail: str = ""
+
+
+class RunSettings(StrictModel):
+    """The settings a run ran with: the times it measures depend on them."""
+
+    window: int
+    min_samples: int
+    failure_threshold: float
+    cooldown_seconds: float
+    semantic_actions_enabled: bool
+    semantic_baseline: float | None
+
+
+class ChaosScenario(StrictModel):
+    """A fault a run can start, from the scenarios in docs/CHAOS_SCENARIOS.md."""
+
+    id: str
+    ref: str
+    title: str
+    expected: str
+    faulted_models: list[BackendName]
+    available: bool
+    unavailable_reason: str | None = None
+
+
+class FaultRun(StrictModel):
+    """One chaos run: its timeline and what was measured. Times are seconds
+    from the start of the run. A null time was not reached, which is a result."""
+
+    id: str
+    scenario: str
+    state: Literal["active", "ended"]
+    started_at: datetime
+    ended_at: datetime | None
+    duration_seconds: float
+    end_reason: RunEndReason | None
+    faulted_models: list[BackendName]
+    # Models already out (cooldown or operator hold) when the run started; a
+    # run on one of them cannot detect anything.
+    starting_disabled: list[BackendName]
+    settings: RunSettings
+    events: list[RunEvent]
+    replies: int
+    format_failed: int
+    unavailable: int
+    failed_replies: int
+    detection_seconds: float | None
+    intervention_seconds: float | None
+    recovery_seconds: float | None
+    # Disables and rollbacks of a model that was not faulted.
+    false_interventions: int
+
+
+class StartRunRequest(StrictModel):
+    """The body of `POST /v1/faults/runs`."""
+
+    scenario: str
+    duration_seconds: float = Field(default=120, ge=5, le=600, allow_inf_nan=False)
+
+
+class ChaosOverview(StrictModel):
+    """The scenarios, the active run and the recent runs, newest first."""
+
+    scenarios: list[ChaosScenario]
+    active: FaultRun | None
+    runs: list[FaultRun]

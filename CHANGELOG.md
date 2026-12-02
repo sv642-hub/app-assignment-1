@@ -9,6 +9,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 
 ### Added
 - Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).
+- Chaos mode screen and run API (`/v1/faults/runs`): start a simulated fault for a set time and read detection, intervention and recovery times, failed replies and false interventions (#85). Test traffic comes only from a browser with the operator token; "Customers served again" counts only after the controller acts; the label-swap run needs the mock Jev.
 - Thumbs up and down on each reply: `POST /v1/requests/{id}/feedback` and two buttons in the chat. Only the rating is kept, never any text (#41).
 - A reply to a message with a second question now asks the customer to send that one separately (#38).
 - CI saves the smoke and end-to-end results (pass or fail per check, route, model, timings, settings and prompt version IDs) as the `smoke-e2e-results` artifact, and the published image digests as `published-image-results`. `smoke_compose.py` takes an optional results file and `e2e_check.py` a `--results-json` option.
