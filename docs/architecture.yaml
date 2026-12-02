@@ -138,7 +138,7 @@ components:
       - built: Semantic and model cost metrics
       - built: Alert rules, tested with promtool
       - built: Grafana viewer dashboards
-      - todo: Live vLLM scrape (GPU host)
+      - todo: vLLM scrape on the deployment
 
   postgres:
     title: postgres
