@@ -1,0 +1,71 @@
+# GPU host only: the live probe's scoring server (APP_PROBE_MODE,
+# src/app_assignment_1/probe_live.py). Its own Compose project, next to
+# compose.gpu.yml:
+#
+#   docker compose -f compose.gpu-probe.yml --env-file env/gpu.env -p smart-gateway-probe up -d --wait
+#
+# NOT YET RUN. Everything below the security rules is a plan until the
+# scoring-server spike (docs/PROBE.md, "Live probe") has measured it:
+# - that vLLM v0.33.0 loads Qwen3-1.7B cut to 17 layers with --hf-overrides;
+# - that its vector matches transformers' model.layers.16 output after the
+#   final RMSNorm (the probe in config/probe.json was fitted on that);
+# - its latency with prefix caching, and its memory.
+# If the 17-layer cut does not load, drop --hf-overrides and switch the
+# gateway to config/probe-layer27.json (the full model's last layer, dev AUROC
+# 0.980 against 0.981).
+#
+# What it does: Qwen3-1.7B in vLLM's pooling runner. The gateway sends the
+# small model's prompt and reply token IDs up to the intent label's last
+# token to /v1/embeddings; LAST pooling returns that token's hidden state,
+# with no normalization of its own. No text, only token IDs. The gateway
+# applies the probe's 2,048 weights itself.
+#
+# Security, as for compose.gpu.yml: bound only to the GPU host's private IP
+# (port 8003; the security group must allow it from the CPU instance only),
+# and every /v1 request needs VLLM_API_KEY. Compose refuses to start without
+# either.
+#
+# Memory: 0.33 + 0.54 for the two served models leaves about 0.4 GiB, too
+# little for this server (about 1.4 GiB of weights for 17 layers plus a small
+# cache). The served models' shares must come down first; that is the GPU
+# host owner's decision. 0.12 is a placeholder for the spike to correct.
+# Until then it does not start at boot.
+
+services:
+  vllm-probe:
+    image: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+    environment:
+      VLLM_API_KEY: "${VLLM_API_KEY:?set VLLM_API_KEY in env/gpu.env}"
+      HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
+    volumes:
+      - "${MODEL_CACHE_DIR:?set MODEL_CACHE_DIR in env/gpu.env to the model directory}:/root/.cache/huggingface"
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 900s
+    # Not at boot until the spike has passed.
+    restart: "no"
+    command:
+      - --model=Qwen/Qwen3-1.7B
+      - --revision=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+      - --served-model-name=qwen3-1.7b-probe
+      - --runner=pooling
+      - --convert=embed
+      - '--pooler-config={"pooling_type": "LAST", "use_activation": false}'
+      - '--hf-overrides={"num_hidden_layers": 17}'
+      - --enable-prefix-caching
+      - --max-model-len=4096
+      - --max-num-seqs=8
+      - --gpu-memory-utilization=0.12
+    ports:
+      - "${VLLM_BIND_IP:?set VLLM_BIND_IP in env/gpu.env to the GPU host private IP}:8003:8000"

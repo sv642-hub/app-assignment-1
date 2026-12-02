@@ -73,6 +73,9 @@ ESCALATION_OUTCOMES = (
 )
 
 
+PROBE_STATUSES = ("ok", "no_input", "timeout", "error")
+
+
 class GatewayMetrics:
     """The Prometheus metrics for one gateway, kept in its own registry."""
 
@@ -281,6 +284,17 @@ class GatewayMetrics:
         )
         for outcome in ESCALATION_OUTCOMES:
             self.escalations.labels(outcome)
+        self.probe_latency = Histogram(
+            "gateway_probe_latency_seconds",
+            "Time of one probe score on the request path (the `probe` "
+            "escalation signal), by status: ok, no_input (the reply had "
+            "nothing to score), timeout or error.",
+            ["status"],
+            buckets=LATENCY_BUCKETS,
+            registry=self.registry,
+        )
+        for status in PROBE_STATUSES:
+            self.probe_latency.labels(status)
         self.registry.register(_GatewayStateCollector(gateway))
 
     def render(self) -> bytes:

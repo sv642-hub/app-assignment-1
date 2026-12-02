@@ -8,6 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
+- The linear probe as an escalation scorer (`probe_live.py`): `VLLMProbeScorer` reads the small model's hidden state at the intent label from a separate vLLM pooling server (`compose.gpu-probe.yml`, `APP_PROBE_BASE_URL`) and applies the weights in `config/probe.json`; with `APP_ESCALATION_SIGNAL=probe` (or the operator route) it picks the messages to escalate, with its own threshold from the weights file, and a slow or failed probe leaves the small model's reply. `gateway_probe_latency_seconds` metric. `scripts/probe_live_fit.py` refits the weights. Off by default; the scoring server has not run yet, so do not turn it on with real Qwen.
 - Escalation signal setting (`off`, `token_confidence` or `probe`, default off) that an operator can change at run time with `/v1/operator/escalation`, and an `EscalationScorer` interface for the linear probe (#172).
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - `scripts/probe_gate.py`: reads Qwen3-1.7B activations at the intent label and the reply's end, picks the layer on train by cross-validation, and runs the probe gate on dev. The first real run passed on 2026-11-30 (probe AUROC 0.981 against 0.681 for token confidence; docs/PROBE.md, Result).

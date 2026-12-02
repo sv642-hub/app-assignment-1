@@ -34,7 +34,9 @@ REPLY = BackendReply(
 )
 
 
-def generate(handler: Callable[[httpx.Request], httpx.Response]) -> BackendReply:
+def generate(
+    handler: Callable[[httpx.Request], httpx.Response], return_token_ids: bool = False
+) -> BackendReply:
     async def run() -> BackendReply:
         config = BackendConfig(name="qwen3-1.7b", route="standard", latency_ms=0)
         async with httpx.AsyncClient(
@@ -49,6 +51,7 @@ def generate(handler: Callable[[httpx.Request], httpx.Response]) -> BackendReply
                 system_prompt=build_system_prompt(LABELS, {}),
                 labels=LABELS,
                 cards={},
+                return_token_ids=return_token_ids,
             )
             return await backend.generate(MESSAGE)
 
@@ -413,3 +416,46 @@ def test_a_finished_reply_is_not_called_cut_off() -> None:
         )
 
     assert generate(handler).intent == REPLY.intent
+
+
+def test_token_ids_are_asked_for_only_when_the_probe_needs_them() -> None:
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "prompt_token_ids": [1, 2, 3],
+                "choices": [
+                    {"message": {"content": REPLY.model_dump_json()}, "token_ids": [7]}
+                ],
+            },
+        )
+
+    reply = generate(handler, return_token_ids=True)
+    assert bodies[-1]["return_token_ids"] is True
+    assert reply.prompt_token_ids == [1, 2, 3]
+    assert reply.completion_token_ids == [7]
+    generate(handler)
+    assert "return_token_ids" not in bodies[-1]
+
+
+def test_odd_token_ids_are_dropped() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "prompt_token_ids": [1, "2"],
+                "choices": [
+                    {
+                        "message": {"content": REPLY.model_dump_json()},
+                        "token_ids": [True],
+                    }
+                ],
+            },
+        )
+
+    reply = generate(handler, return_token_ids=True)
+    assert reply.prompt_token_ids is None
+    assert reply.completion_token_ids is None
