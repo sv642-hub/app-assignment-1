@@ -299,7 +299,9 @@ class Recorder:
             generated = [self.tokenizer.decode([int(i)]) for i in ids[prompt:]]
             match = float(generated == tokens[: len(generated)])
         self.rows.append(row)
-        self.vectors.append(states[prompt + label])
+        # A copy: a row of `states` is a view that would keep the whole file's
+        # array (about 40 MB) alive for every reply.
+        self.vectors.append(states[prompt + label].copy())
         values = (
             states.shape[0],
             prompt,
