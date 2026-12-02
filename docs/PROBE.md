@@ -236,10 +236,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   -d '{"signal": "probe", "reason": "demo"}' http://localhost:8080/v1/operator/escalation
 ```
 
-- `signal`, for every small-model reply: `off` (never escalate; a low token score still counts as `shadow`), `token` (token confidence below `APP_ESCALATION_THRESHOLD`) or `probe` (the probe's score below its threshold, with token confidence as the backup).
+- `signal`, for every small-model reply: `off` (never escalate; a low token score still counts as `shadow`), `token_confidence` (token confidence below `APP_ESCALATION_THRESHOLD`) or `probe` (the probe's score below its threshold, with token confidence as the backup).
 - `probe_fallback`: while Jev is out, the probe decides, whatever `signal` says.
 
-A field left out keeps its value. The change applies from the next request, is logged and counted (`gateway_escalation_switch_changes_total`), and gives later requests a new `settings_version`. `/v1/health` shows the switch under `escalation`. The switch is kept in memory, so a restart goes back to the settings: `APP_ESCALATION_SIGNAL` (unset means `token` with `APP_ESCALATION_ENABLED`, else `off`) and `APP_PROBE_MODE=fallback` for the fallback. The route refuses the probe (409) when no scorer is configured: with real Qwen, that means `APP_PROBE_BASE_URL` is unset. A request-path score is saved with `use` `decision` (switch on probe) or `fallback` (Jev out).
+A field left out keeps its value. The change applies from the next request, is logged and counted (`gateway_escalation_switch_changes_total`), and gives later requests a new `settings_version`. `/v1/health` shows the switch under `escalation`. The switch is kept in memory, so a restart goes back to the settings: `APP_ESCALATION_SIGNAL` (unset means `token_confidence` with `APP_ESCALATION_ENABLED`, else `off`) and `APP_PROBE_MODE=fallback` for the fallback. The route refuses the probe (409) when no scorer is configured: with real Qwen, that means `APP_PROBE_BASE_URL` is unset. A request-path score is saved with `use` `decision` (switch on probe) or `fallback` (Jev out).
 
 With the mock models the mock scorer returns the mock's keyword confidence (0.9 or 0.3, threshold 0.5). It measures nothing, but it lets both paths run on the all-mock stack.
 

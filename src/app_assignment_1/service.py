@@ -288,7 +288,7 @@ class Gateway:
         if probe is None and settings.provider_mode != "real":
             self.probe = MockProbeScorer()
         startup_signal = settings.escalation_signal or (
-            "token" if settings.escalation_enabled else "off"
+            "token_confidence" if settings.escalation_enabled else "off"
         )
         needs_probe = self.probe_mode != "off" or startup_signal == "probe"
         if needs_probe and self.probe is None:

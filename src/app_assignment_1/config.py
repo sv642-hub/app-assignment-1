@@ -137,11 +137,11 @@ class Settings(BaseSettings):
     escalation_enabled: bool = False
     escalation_threshold: float = Field(default=0.5, ge=0, le=1)
     # The escalation switch at startup: what decides escalation on every
-    # small-model reply. off, token (token confidence, as above) or probe (the
-    # live probe). Unset: token when APP_ESCALATION_ENABLED, else off. An
+    # small-model reply. off, token_confidence (as above) or probe (the
+    # live probe). Unset: token_confidence when APP_ESCALATION_ENABLED, else off. An
     # operator can change it at runtime (POST /v1/operator/escalation) without
     # a redeploy; a restart goes back to this value.
-    escalation_signal: Literal["off", "token", "probe"] | None = None
+    escalation_signal: Literal["off", "token_confidence", "probe"] | None = None
     # The linear probe as Jev's fallback and support (probe_live.py). off: no
     # background scores. shadow: after each small-model reply, score it in the
     # background for the monitor, next to Jev's intent answer; never delays

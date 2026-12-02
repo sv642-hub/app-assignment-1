@@ -239,13 +239,13 @@ class OperatorRequest(StrictModel):
     reason: str = Field(default="operator request", min_length=1, max_length=200)
 
 
-EscalationSignal = Literal["off", "token", "probe"]
+EscalationSignal = Literal["off", "token_confidence", "probe"]
 
 
 class EscalationControl(StrictModel):
     """The escalation switch, set at startup and changed at runtime through
     the operator route. `signal` decides escalation on every small-model
-    reply: off (never), token (token confidence) or probe. `probe_fallback`
+    reply: off (never), token_confidence or probe. `probe_fallback`
     lets the probe decide while Jev is out, whatever `signal` says.
     `probe_available` says whether a probe scorer is configured."""
 

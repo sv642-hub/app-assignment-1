@@ -396,7 +396,7 @@ def test_switch_needs_the_operator_token() -> None:
 def test_switch_starts_from_the_settings() -> None:
     for overrides, signal in (
         ({}, "off"),
-        ({"escalation_enabled": True}, "token"),
+        ({"escalation_enabled": True}, "token_confidence"),
         ({"escalation_signal": "probe"}, "probe"),
     ):
         client, _, _ = switch_client(**overrides)
@@ -496,7 +496,7 @@ def test_switch_refuses_the_probe_when_no_scorer_is_configured() -> None:
         assert response.status_code == 409
         # Token confidence needs no scorer.
         ok = client.post(
-            "/v1/operator/escalation", json={"signal": "token"}, headers=AUTH
+            "/v1/operator/escalation", json={"signal": "token_confidence"}, headers=AUTH
         )
         assert ok.status_code == 200
         assert ok.json()["probe_available"] is False

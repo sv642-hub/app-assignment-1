@@ -476,10 +476,10 @@ def create_app(
     async def set_escalation(
         payload: EscalationRequest, request: Request
     ) -> EscalationControl:
-        """Change what decides escalation, at runtime: `signal` (off, token or
-        probe) for every small-model reply, and `probe_fallback` for while Jev
-        is out. Takes effect on the next request; a restart goes back to the
-        settings."""
+        """Change what decides escalation, at runtime: `signal` (off,
+        token_confidence or probe) for every small-model reply, and
+        `probe_fallback` for while Jev is out. Takes effect on the next
+        request; a restart goes back to the settings."""
         gateway: Gateway = request.app.state.gateway
         try:
             return gateway.set_escalation(payload)
