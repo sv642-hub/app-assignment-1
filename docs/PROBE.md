@@ -173,7 +173,7 @@ Two runners exist; use `scripts/probe_gate.py` for the gate.
 
 ## Live spike (#185, option A)
 
-Option A reads the activations from vLLM itself, with its hidden-state extraction (`--speculative-config` with `extract_hidden_states`, and `--kv-transfer-config` with `ExampleHiddenStatesConnector`), instead of a second forward pass. Before building anything, a spike checks on the dev split that it is safe and gives the same vectors. Not run yet; nothing here is measured.
+Option A reads the activations from vLLM itself, with its hidden-state extraction (`--speculative-config` with `extract_hidden_states`, and `--kv-transfer-config` with `ExampleHiddenStatesConnector`), instead of a second forward pass. Before building anything, a spike checks on the dev split that it is safe and gives the same vectors. Run on 2026-12-01 (results below).
 
 - `compose.gpu-spike.yml`: a second Qwen3-1.7B with extraction on, at layer IDs 15, 16 and 17 (the docs do not say whether IDs count from 0), bound to the GPU host's loopback at port 8003. It needs `vllm-large` stopped, for about an hour; the served `vllm-small` is not touched. Each request's states go to `/dev/shm/probe-spike` (RAM).
 - `scripts/spike_hidden_states.py run` resends the saved dev run's messages through the gateway's own `VLLMBackend`, adding only `kv_transfer_params`. For each reply it reads vLLM's file, keeps the vector at the intent label's last token, and deletes the file at once. Run it again with `--no-extract` against the served `vllm-small` (a few hundred rows) as the control: how much a plain rerun moves on its own.
@@ -199,6 +199,26 @@ uv run python scripts/spike_hidden_states.py compare eval/dev-small-completions.
     --control eval/control-dev-completions.jsonl --dev-npz data/cache/probe/dev.npz \
     --probe data/cache/probe/probe.npz --out eval/spike.json
 ```
+
+### Spike result (2026-12-01)
+
+Run on the GPU host from 23:50 to 00:33 UTC: all 1,986 usable dev replies through a second Qwen3-1.7B with extraction on, with no failed reads and no file left behind, then 400 of them through the served `vllm-small` without extraction as the control. The full output is `docs/probe_spike_2026-12-01.json` (numbers only).
+
+| | Extraction on (1,985 replies) | Control rerun (400) |
+|---|---|---|
+| Reply identical to the saved run | 82.4% (85.0% on the control's rows) | 88.8% |
+| Intent changed | 9 (0.45%): 1 fixed, 2 broken, 6 wrong both times | 0 |
+| Token confidence moved by more than 0.05 | 4.2% | 1.5% |
+| Accuracy | 0.526, as saved (0.526) | 0.520, as saved on its rows |
+| Latency per reply, median (p95) | 826 ms (1,194) | 392 ms (563); saved run 404 ms (565) |
+
+- **The probe works on vLLM's own activations.** vLLM's layer ID **17** is transformers' `model.layers.16` (median cosine 0.9998), so IDs count from 1, with each naming a layer's output. The probe trained on transformers' activations, unchanged, scores **AUROC 0.980** on vLLM's against 0.979 on transformers' for the same replies, and 0.682 for token confidence. Its logits correlate at 0.991. Retraining on vLLM's activations (step 4 of #185) is not needed.
+- **It works with the gateway's request.** The JSON schema, logprobs and the template are unchanged, and every reply passed the format checks. Each file's token IDs spell the reply exactly. A file holds the prompt and every generated token but the last (the end-of-turn token, which is never fed back).
+- **It changes outputs slightly more than a rerun does.** 17.6% of replies differ from the saved run against 11.3% for the control. 340 of those 349 differences start after the intent label, in the reply text, but 9 intents changed, and token confidence moves more. Accuracy did not change. A likely cause, not tested: with the speculative path on, vLLM runs different kernels (it reports falling back from full to piecewise CUDA graphs).
+- **It doubles latency:** median 826 ms against about 400 ms, measured around the model call, before the file is read. Not yet known whether the cause is the speculative step, the piecewise graphs or the blocking 21 MB write per request.
+- **Cost:** 21 MB per request in `/dev/shm` (3 layers; one layer would be about 7 MB), about 21 ms to wait for the write and 6 ms to read it. GPU memory was 6,845 MiB against 6,673 MiB for the served `vllm-small`, within the same 0.33 share. The KV cache was 2.63 GiB against 3.15 GiB, still room for 5.4 full-length requests.
+
+Against the rule set before the run (extraction changes replies no more than the control does), **option A does not pass as is**: the replies change somewhat more, and latency doubles. The probe itself carries over to the serving path exactly. How to move ahead is for the team to decide in #185.
 
 ## Still to build
 
