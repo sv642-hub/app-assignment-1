@@ -2,7 +2,7 @@
 
 The probe reads Qwen3-1.7B activations and estimates whether the model's output is correct. Under the proposed label (see "Proposed decisions"), that means whether it classified the message's intent correctly, and reply quality would stay with the format checks and the judge. The probe has to beat the model's own token-probability confidence on the dev set (see "Probe gate" in `docs/TEAM_PLAN.md`). Until it does, it stays out of the live system.
 
-**Status: the gate passed on 2026-11-30, offline** (see "Result"). `src/app_assignment_1/probe.py` holds the gate, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). `scripts/run_probe.py` (#181) runs the activation smoke test and a smaller gate recipe (see "Which runner"). The probe is not in the live system, the gateway imports none of these modules, and the gateway's escalation still uses token confidence.
+**Status: the gate passed on 2026-11-30, offline** (see "Result"). `src/app_assignment_1/probe.py` holds the gate, `src/app_assignment_1/probe_modellens.py` reads real activations with ModelLens, and `scripts/probe_gate.py` runs the gate on them (see "Running the gate"). `scripts/run_probe.py` (#181) runs the activation smoke test and a smaller gate recipe (see "Which runner"). The offline modules do not run in the gateway. The live probe (`probe_live.py`, see "Live probe") is an optional escalation scorer, off by default and not ready for real Qwen: its scoring server has never run, and the GPU memory change is Pavlos's decision.
 
 ## How it fits together
 

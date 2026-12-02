@@ -1,4 +1,4 @@
-# GPU host only: the live probe's scoring server (APP_PROBE_MODE,
+# GPU host only: the live probe's scoring server (APP_PROBE_BASE_URL,
 # src/app_assignment_1/probe_live.py). Its own Compose project, next to
 # compose.gpu.yml:
 #
