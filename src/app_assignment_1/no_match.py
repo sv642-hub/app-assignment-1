@@ -66,3 +66,18 @@ def no_match_reply(message: str) -> str:
     if _GOODBYE.fullmatch(text):
         return GOODBYE_REPLY
     return UNKNOWN_REPLY
+
+
+def second_question_note(intent: str) -> str:
+    """A fixed line for a message that holds a second question.
+
+    The reply answers one question; this asks for the other one in its own
+    message. Only the intent's configured name is shown, never the customer's
+    words.
+    """
+    topic = intent.replace("_", " ")
+    return (
+        f" Your message also seems to ask about {topic}. "
+        "I can answer one question at a time, so please send that one "
+        "as a separate message."
+    )
