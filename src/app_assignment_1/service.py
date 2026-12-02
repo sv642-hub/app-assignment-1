@@ -17,15 +17,22 @@ from pydantic import TypeAdapter, ValidationError
 
 from app_assignment_1.backends import Backend, MockBackend
 from app_assignment_1.breaker import CircuitBreaker
-from app_assignment_1.config import Settings, settings_version
-from app_assignment_1.intents import load_intents
+from app_assignment_1.chaos import ChaosRuns
+from app_assignment_1.confidence import EscalationScorer
+from app_assignment_1.config import (
+    Settings,
+    initial_escalation_signal,
+    settings_version,
+)
+from app_assignment_1.intents import load_intents, other_matches
 from app_assignment_1.jev import REPLY_MARKER, TypeSafeJevRouter
 from app_assignment_1.labels import UNKNOWN, load_labels
 from app_assignment_1.logs import add_tokens
 from app_assignment_1.metrics import GatewayMetrics
 from app_assignment_1.monitor import RESTORE_ACTIONS, SEMANTIC_REASON, Controller
-from app_assignment_1.no_match import no_match_reply
+from app_assignment_1.no_match import no_match_reply, second_question_note
 from app_assignment_1.records import JevAssessment, ReplyCheck, check_call
+from app_assignment_1.release import CanaryGuard, canary_bucket
 from app_assignment_1.releases import Releases, load_catalog
 from app_assignment_1.router import (
     JevAnswer,
@@ -36,12 +43,16 @@ from app_assignment_1.router import (
     RuleRouter,
 )
 from app_assignment_1.schemas import (
+    CANARY_ACTIONS,
     KEPT_REASON_MARKER,
     BackendConfig,
     BackendErrorCode,
     BackendName,
     BackendReply,
     ChatResponse,
+    EscalationRequest,
+    EscalationSignal,
+    EscalationState,
     FaultRequest,
     JevFaultConfig,
     JevFaultRequest,
@@ -52,6 +63,7 @@ from app_assignment_1.schemas import (
     ReleaseEvent,
     ReplyCheckUsage,
     RoutingDecision,
+    RunSettings,
     Trace,
 )
 from app_assignment_1.semantic import SemanticMonitor, score
@@ -97,6 +109,10 @@ class DeadlineExceeded(BackendUnavailable):
 
 class LastUsableBackend(Exception):
     """An operator asked to disable the only backend still answering."""
+
+
+class NoProbeScorer(Exception):
+    """The probe signal was asked for, but no probe scorer is installed."""
 
 
 class NotAMock(Exception):
@@ -236,8 +252,11 @@ class Gateway:
         self.rule_router = RuleRouter(settings.rule_router_complex_min_words)
         self.request_deadline = settings.request_deadline_seconds
         self.alternate_reserve = settings.alternate_reserve_seconds
-        self.escalation_enabled = settings.escalation_enabled
+        # The escalation setting in force; set_escalation changes it at run time.
+        self.escalation_signal: EscalationSignal = initial_escalation_signal(settings)
         self.escalation_threshold = settings.escalation_threshold
+        self.escalation_probe_threshold = settings.escalation_probe_threshold
+        self.probe_scorer: EscalationScorer | None = None
         self.jev_timeout = settings.jev_timeout_seconds
         self.attempt_timeout = settings.attempt_timeout_seconds
         self.jev_input_price = settings.jev_input_price_per_million_usd
@@ -265,6 +284,7 @@ class Gateway:
         # event loop keeps only weak references to tasks, so these keep them.
         self.pending_saves: set[asyncio.Task[None]] = set()
         intents = load_intents(settings.intents_path)
+        self.intents = intents
         self.cards = TypeAdapter(dict[str, PolicyCard]).validate_json(
             settings.policy_cards_path.read_text()
         )
@@ -278,13 +298,9 @@ class Gateway:
                 settings.backends_path.read_text()
             )
             backends = [MockBackend(c, intents, self.cards) for c in configs]
+        # The stable backends. A model's canary is a copy with another config
+        # (Releases.canary_backends).
         self.backends = list(backends)
-        self.usage = {
-            b.config.name: ModelUsage(
-                name=b.config.name, attempted_calls=0, completed_calls=0, failed_calls=0
-            )
-            for b in self.backends
-        }
         expected = {("standard", "qwen3-1.7b"), ("complex", "qwen3-4b")}
         if (
             len(self.backends) != 2
@@ -293,6 +309,25 @@ class Gateway:
             raise ValueError(
                 "Configure exactly one standard 1.7b and one complex 4b backend"
             )
+        # Usage, the monitor and the controller count per model name, so they
+        # only see stable traffic: canary requests are left out (see
+        # `canary_guards`). A bad canary cannot disable or roll back the model
+        # that stable traffic depends on.
+        self.usage = {
+            b.config.name: ModelUsage(
+                name=b.config.name, attempted_calls=0, completed_calls=0, failed_calls=0
+            )
+            for b in self.backends
+        }
+        # Canary calls, counted apart so /v1/health's usage stays stable
+        # traffic. The Qwen token and cost metrics add both: a canary's calls
+        # are real spend.
+        self.canary_usage = {
+            b.config.name: ModelUsage(
+                name=b.config.name, attempted_calls=0, completed_calls=0, failed_calls=0
+            )
+            for b in self.backends
+        }
         self.controller = Controller(
             (b.config.name for b in self.backends), settings, clock
         )
@@ -321,7 +356,33 @@ class Gateway:
         # Whether the saved releases have been read. Until then the revision
         # counter is unknown, so operator release changes are refused.
         self.releases_loaded = False
+        # Each model's canary failure window. When it trips, only the canary
+        # is stopped; the controller never sees canary requests.
+        self.canary_guards = {
+            b.config.name: CanaryGuard(
+                settings.monitor_window,
+                settings.monitor_min_samples,
+                settings.monitor_failure_threshold,
+            )
+            for b in self.backends
+        }
+
         self.metrics = GatewayMetrics(self)
+        self.chaos = ChaosRuns(
+            clock,
+            self.set_fault,
+            self._clear_faults,
+            self._run_settings,
+            lambda: [
+                b.config.name
+                for b in self.backends
+                if self.controller.is_disabled(b.config.name)
+            ],
+            lambda: all(isinstance(b, MockBackend) for b in self.backends),
+            lambda: self.jev_mocked,
+        )
+        self.controller.on_unhealthy.append(self.chaos.unhealthy)
+        self.controller.on_intervention.append(self.chaos.intervention)
         self.controller.on_detect.append(
             lambda name, reason, seconds: self.metrics.fault_detection.labels(
                 name, reason
@@ -330,8 +391,11 @@ class Gateway:
 
     def _release_changed(self, event: ReleaseEvent) -> None:
         """A model now serves another version: its monitor windows describe
-        the old one, so both start again. A deploy starts the watch."""
-        if event.action == "confirmed":
+        the old one, so both start again. A deploy starts the watch. Any
+        change starts the model's canary window again; a canary change leaves
+        the rest alone, since stable traffic still gets the same version."""
+        self.canary_guards[event.backend].reset()
+        if event.action in ("confirmed", *CANARY_ACTIONS):
             return
         # Samples from here on carry this change's revision. A restart keeps
         # only the samples of the epoch the store ends on, so replies to the
@@ -448,13 +512,118 @@ class Gateway:
     def _settings_version(self) -> str:
         """The models' live config stands in for backends.json, so a fault
         set through /v1/faults gives later requests a new ID."""
-        s = self.settings
+        # The escalation setting can change at run time, so it goes in the ID
+        # as it is now, not as the settings were at startup.
+        s = self.settings.model_copy(
+            update={
+                "escalation_signal": self.escalation_signal,
+                "escalation_threshold": self.escalation_threshold,
+                "escalation_probe_threshold": self.escalation_probe_threshold,
+            }
+        )
         return settings_version(
             s,
             (s.intents_path, s.labels_path, s.policy_cards_path),
             [b.config.model_dump(mode="json") for b in self.backends],
             prompt_version=self.prompt_version,
         )
+
+    def install_probe_scorer(self, scorer: EscalationScorer) -> None:
+        """Make the `probe` escalation signal available. Call it at startup,
+        before requests; the signal still has to be chosen with the setting or
+        set_escalation."""
+        self.probe_scorer = scorer
+
+    def escalation_state(self) -> EscalationState:
+        """The escalation setting now in force."""
+        return EscalationState(
+            signal=self.escalation_signal,
+            token_confidence_threshold=self.escalation_threshold,
+            probe_threshold=self.escalation_probe_threshold,
+            probe_available=self.probe_scorer is not None,
+        )
+
+    def set_escalation(self, request: EscalationRequest) -> EscalationState:
+        """Change the escalation signal (and its threshold) while it runs.
+        Lost on restart; the settings give the startup value. Raises
+        NoProbeScorer for `probe` when no scorer is installed."""
+        if request.signal == "probe" and self.probe_scorer is None:
+            raise NoProbeScorer
+        if request.threshold is not None:
+            if request.signal == "probe":
+                self.escalation_probe_threshold = request.threshold
+            else:
+                self.escalation_threshold = request.threshold
+        self.escalation_signal = request.signal
+        self.settings_version = self._settings_version()
+        logger.info(
+            "Operator set escalation signal {} (token threshold {}, probe "
+            "threshold {}): {}",
+            request.signal,
+            self.escalation_threshold,
+            self.escalation_probe_threshold,
+            request.reason,
+        )
+        return self.escalation_state()
+
+    async def _escalation_score(
+        self, generated: BackendReply, message: str, start: float
+    ) -> tuple[float | None, float, EscalationSignal | None, bool]:
+        """Score a passed small-model reply for escalation.
+
+        Returns the score, the threshold it is compared with, the signal that
+        made it, and whether the signal failed (probe on, no score because it
+        raised, timed out or is not installed). Token confidence is also
+        observed for the histogram whatever the signal, so the shadow data
+        stays comparable."""
+        token = getattr(generated, "label_confidence", None)
+        if token is not None:
+            self.metrics.escalation_score.observe(token)
+        if self.escalation_signal != "probe":
+            if token is None:
+                return None, self.escalation_threshold, None, False
+            return token, self.escalation_threshold, "token_confidence", False
+        threshold = self.escalation_probe_threshold
+        scorer = self.probe_scorer
+        if scorer is None:
+            return None, threshold, None, True
+        remaining = self.request_deadline - (perf_counter() - start)
+        limit = max(0.0, min(self.attempt_timeout, remaining))
+        probe_start = perf_counter()
+        try:
+            value = await asyncio.wait_for(scorer.score(message, generated), limit)
+        except Exception as exc:  # a broken probe must not fail the request
+            logger.warning("Probe scorer failed: {}", type(exc).__name__)
+            self.metrics.probe_latency.labels(
+                "timeout" if isinstance(exc, TimeoutError) else "error"
+            ).observe(perf_counter() - probe_start)
+            return None, threshold, None, True
+        self.metrics.probe_latency.labels(
+            "ok" if value is not None else "no_input"
+        ).observe(perf_counter() - probe_start)
+        if value is None or not 0 <= value <= 1:
+            return None, threshold, None, value is not None
+        return value, threshold, "probe", False
+
+    def _run_settings(self) -> RunSettings:
+        """The controller and semantic settings a chaos run saves."""
+        rules = self.controller.rules()
+        return RunSettings(
+            window=rules.window,
+            min_samples=rules.min_samples,
+            failure_threshold=rules.failure_threshold,
+            cooldown_seconds=rules.cooldown_seconds,
+            semantic_actions_enabled=self.semantic.rules.actions_enabled,
+            semantic_baseline=self.semantic.rules.baseline_disagreement_rate,
+        )
+
+    def _clear_faults(self) -> None:
+        """Clear every simulated fault, on both models and on mock Jev."""
+        for backend in self.backends:
+            if isinstance(backend, MockBackend):
+                self.set_fault(FaultRequest(model=backend.config.name, fault="none"))
+        if isinstance(self.router, MockJevRouter):
+            self.set_jev_fault(JevFaultRequest(fault="none"))
 
     def set_fault(self, request: FaultRequest) -> BackendConfig:
         """Change a mock model's simulated fault rates while it runs."""
@@ -500,6 +669,25 @@ class Gateway:
         ReleaseNotSaved or ReleaseSaveUnknown."""
         await self._operator_change(
             name, lambda: self.releases.plan_rollback(name, reason, "operator")
+        )
+        return self.releases.state[name].model_copy()
+
+    async def set_canary(
+        self, name: BackendName, version: str, percent: int, reason: str
+    ) -> ModelRelease:
+        """Start a canary on a model, or change its share. Raises
+        UnknownVersion, AlreadyServing, Watching, ReleaseNotSaved or
+        ReleaseSaveUnknown."""
+        await self._operator_change(
+            name, lambda: self.releases.plan_canary(name, version, percent, reason)
+        )
+        return self.releases.state[name].model_copy()
+
+    async def stop_canary(self, name: BackendName, reason: str) -> ModelRelease:
+        """End a model's canary. Raises NoCanary, ReleaseNotSaved or
+        ReleaseSaveUnknown."""
+        await self._operator_change(
+            name, lambda: self.releases.plan_canary_stop(name, reason, "operator")
         )
         return self.releases.state[name].model_copy()
 
@@ -600,12 +788,14 @@ class Gateway:
         raise ReleaseNotSaved
 
     def _keep_release(self, event: ReleaseEvent) -> None:
-        """Keep the current version after a change that did not go through."""
-        current = self.releases.state[event.backend].version
-        self.releases.kept(
-            event.backend,
-            f"change to {event.version} {KEPT_REASON_MARKER}; kept {current}",
-        )
+        """Keep the current release after a change that did not go through."""
+        current = self.releases.state[event.backend]
+        if event.action in CANARY_ACTIONS:
+            change = f"canary change to {event.canary or 'none'}"
+            kept = f"canary {current.canary or 'none'}"
+        else:
+            change, kept = f"change to {event.version}", current.version
+        self.releases.kept(event.backend, f"{change} {KEPT_REASON_MARKER}; kept {kept}")
 
     async def _skip_saved_revisions(self) -> None:
         """Move each model's revision counter past what the store holds."""
@@ -1156,6 +1346,7 @@ class Gateway:
         attempt: int,
         action: str | None,
         own_route: bool,
+        canary: str | None = None,
         capped: bool = False,
     ) -> tuple[BackendReply | None, str | None, bool, int]:
         """Call one backend within `budget` seconds. Return its reply (None if
@@ -1163,10 +1354,15 @@ class Gateway:
         cut short a later attempt, and the release generation the call
         started on. `capped`: another model could still answer, so the call
         gets at most attempt_timeout seconds, and running out of that is the
-        model's failure, not the deadline's."""
+        model's failure, not the deadline's.
+
+        `canary`: the version, when the call goes to the model's canary. A
+        canary call is counted in `canary_usage`, not in the usage /v1/health
+        reports, which describes stable traffic, and not by the controller
+        (see _canary_outcome)."""
         name = backend.config.name
         generation = self.releases.generation[name]
-        usage = self.usage[name]
+        usage = self.canary_usage[name] if canary is not None else self.usage[name]
         usage.attempted_calls += 1
         limit = min(budget, self.attempt_timeout) if capped else budget
         deadline_bound = limit >= budget
@@ -1196,6 +1392,10 @@ class Gateway:
                 code,
                 type(exc).__name__,
             )
+            if canary is not None:
+                # Not the controller's business: only the canary is judged.
+                self._canary_outcome(backend, canary, failed=True)
+                return None, action, False, generation
             # No await from here to the return: the check and the record see
             # one release state, without holding a lock on the reply path.
             if self.releases.generation[name] != generation:
@@ -1245,6 +1445,27 @@ class Gateway:
             perf_counter() - call_start
         )
         return generated, action, False, generation
+
+    def _canary_outcome(self, backend: Backend, version: str, failed: bool) -> None:
+        """Count one canary call. If the canary is failing, stop it: the model
+        keeps serving its release to every request. Like the controller's
+        rollbacks, the stop applies at once and is saved with the next
+        interventions. No await: the check and the stop see one release state,
+        so a call that started on an older canary is not counted against a
+        newer one. `backend` is the canary copy the request picked; starting
+        a canary makes a new copy, so a late result from a stopped canary is
+        dropped even when the same version is started again."""
+        name = backend.config.name
+        if (
+            self.releases.state[name].canary != version
+            or self.releases.canary_backends[name] is not backend
+        ):
+            return
+        if not self.canary_guards[name].record(version, failed):
+            return
+        self.releases.stop_canary(
+            name, version, f"canary {version} kept failing; stopped automatically"
+        )
 
     def _finish_release_watch(self, backend: Backend) -> None:
         """Confirm a release once enough requests have passed."""
@@ -1338,6 +1559,7 @@ class Gateway:
         own_route: bool,
         jev: list[JevAssessment],
         action: str | None,
+        canary: str | None = None,
     ) -> str | None:
         """Feed one reply to the monitors; return the latest controller action."""
         # No await in this block: the generation check, the monitors and the
@@ -1346,7 +1568,14 @@ class Gateway:
         # A reply from a call that started on a version the model no longer
         # serves goes to the customer, but the monitors skip it: it says
         # nothing about the new version.
-        current = self.releases.generation[backend.config.name] == generation
+        # A canary reply never reaches the monitors or the controller: it says
+        # nothing about the model stable traffic uses.
+        current = (
+            canary is None
+            and self.releases.generation[backend.config.name] == generation
+        )
+        if canary is not None:
+            self._canary_outcome(backend, canary, bool(format_errors))
         # The trace reports validation of the original generated reply.
         if current:
             action = (
@@ -1368,6 +1597,11 @@ class Gateway:
                 sample = score(generated.intent, jev)
                 rerouted = not own_route
                 self.semantic.record(backend.config.name, sample, rerouted)
+                if self.chaos.active is not None:
+                    self.chaos.semantic_status(
+                        backend.config.name,
+                        self.semantic.status(backend.config.name).status,
+                    )
                 self.metrics.semantic_samples.labels(
                     backend.config.name, sample, "rerouted" if rerouted else "own"
                 ).inc()
@@ -1401,6 +1635,20 @@ class Gateway:
         """Run the chat flow and return the response and what to save."""
         request_id = uuid4()
         start = perf_counter()
+        # Each model's backend for this request, picked once: a request in
+        # flight keeps its versions while an operator changes a canary.
+        bucket = canary_bucket(request_id)
+        picks = {
+            b.config.name: self.releases.pick(b.config.name, bucket)
+            for b in self.backends
+        }
+        backends = [picks[b.config.name][0] for b in self.backends]
+
+        def canary_of(backend: Backend) -> str | None:
+            """The canary version this request uses for the model, if any."""
+            _, version, canary = picks[backend.config.name]
+            return version if canary else None
+
         reasons: list[str] = []
         router_name: Literal["mock_jev", "jev", "rule_router"] = (
             "mock_jev" if self.jev_mocked else "jev"
@@ -1432,8 +1680,8 @@ class Gateway:
             jev_choice = None
         else:
             jev_choice = decision.route
-        selected = next(b for b in self.backends if b.config.route == decision.route)
-        order = (selected, *(b for b in self.backends if b is not selected))
+        selected = next(b for b in backends if b.config.route == decision.route)
+        order = (selected, *(b for b in backends if b is not selected))
         action = None
         generated: BackendReply | None = None
         attempted_latency = 0
@@ -1498,6 +1746,7 @@ class Gateway:
                     len(tried),
                     action,
                     backend is selected,
+                    canary=canary_of(backend),
                     capped=self._fallback_left(order, backend),
                 )
                 if generated is not None:
@@ -1510,10 +1759,12 @@ class Gateway:
             if generated is not None or deadline_exceeded:
                 break
         if deadline_exceeded:
+            self.chaos.unavailable_reply()
             self.metrics.chat_unavailable.inc()
             self.metrics.chat_latency.observe(perf_counter() - start)
             raise DeadlineExceeded
         if generated is None:
+            self.chaos.unavailable_reply()
             self.metrics.chat_unavailable.inc()
             self.metrics.chat_latency.observe(perf_counter() - start)
             raise BackendUnavailable
@@ -1526,23 +1777,30 @@ class Gateway:
             backend is selected,
             jev,
             action,
+            canary_of(backend),
         )
         escalation_score: float | None = None
+        escalation_signal: EscalationSignal | None = None
+        escalation_threshold = self.escalation_threshold
+        score_failed = False
         escalated = False
         if backend.config.route == "standard" and not shaped.format_errors:
-            escalation_score = getattr(generated, "label_confidence", None)
-        if escalation_score is not None:
-            self.metrics.escalation_score.observe(escalation_score)
-        if (
-            escalation_score is not None
-            and escalation_score < self.escalation_threshold
-        ):
+            (
+                escalation_score,
+                escalation_threshold,
+                escalation_signal,
+                score_failed,
+            ) = await self._escalation_score(generated, message, start)
+        if score_failed:
+            self.metrics.escalations.labels("score_failed").inc()
+        if escalation_score is not None and escalation_score < escalation_threshold:
             # The small model looks unsure: the large model answers too, if it
             # can, within the time left. Its reply is used only if it passes
             # the format check; otherwise the customer keeps the small reply.
-            large = next(b for b in self.backends if b is not backend)
+            # The large model of the version this request is on.
+            large = next(b for b in backends if b is not backend)
             remaining = self.request_deadline - (perf_counter() - start)
-            if not self.escalation_enabled:
+            if self.escalation_signal == "off":
                 outcome = "shadow"
             elif large in tried or not self.usable(large):
                 outcome = "large_unusable"
@@ -1551,7 +1809,13 @@ class Gateway:
             else:
                 tried.append(large)
                 big, action, big_cut_short, big_generation = await self._attempt(
-                    large, message, remaining, len(tried), action, large is selected
+                    large,
+                    message,
+                    remaining,
+                    len(tried),
+                    action,
+                    large is selected,
+                    canary=canary_of(large),
                 )
                 if big is None:
                     # Cut short by the deadline is no fault of the large model.
@@ -1566,6 +1830,7 @@ class Gateway:
                         large is selected,
                         jev,
                         action,
+                        canary_of(large),
                     )
                     if big_shaped.format_errors:
                         outcome = "large_format_failed"
@@ -1578,7 +1843,14 @@ class Gateway:
             self.metrics.escalations.labels(outcome).inc()
         intent, reply, facts = shaped.intent, shaped.reply, shaped.facts
         format_errors, uncarded = shaped.format_errors, shaped.uncarded
+        if not format_errors and intent != UNKNOWN:
+            # A second topic in the same message: the reply covers one, so
+            # ask for the other in its own message. Fixed text; keywords only.
+            other = other_matches(self.intents, message, intent)
+            if other:
+                reply += second_question_note(other[0])
 
+        _, version_id, canary = picks[backend.config.name]
         mocked = getattr(backend, "mocked", True)
         response = ChatResponse(
             id=request_id,
@@ -1606,16 +1878,26 @@ class Gateway:
                 format_errors=format_errors,
                 fallback_reason=", ".join(reasons) or None,
                 controller_action=action,
+                version_id=version_id,
+                canary=canary,
                 mocked=mocked,
                 settings_version=self.settings_version,
                 prompt_version=self.prompt_version,
                 escalation_score=escalation_score,
                 escalated=escalated,
+                escalation_signal=escalation_signal,
             ),
         )
         trace = response.trace
+        self.chaos.reply(trace.model, trace.format_check == "passed")
         self.metrics.chat_requests.labels(
             trace.route, trace.model, trace.reply_source, trace.format_check
+        ).inc()
+        self.metrics.version_requests.labels(
+            version_id,
+            "canary" if canary else "stable",
+            trace.model,
+            trace.format_check,
         ).inc()
         elapsed = perf_counter() - start
         self.metrics.chat_latency.observe(elapsed)

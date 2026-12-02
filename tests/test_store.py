@@ -44,6 +44,7 @@ from app_assignment_1.store import (
     Store,
     create_store,
     migrate,
+    stored_response,
 )
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -141,6 +142,18 @@ def test_saved_request_reads_back_unchanged(make_store: MakeStore) -> None:
     run(make_store(), body)
 
 
+def test_feedback_is_kept_once_per_request_and_replaced(make_store: MakeStore) -> None:
+    async def body(store: Store) -> None:
+        saved = response()
+        await store.save_request(saved)
+        assert await store.get_feedback(saved.id) is None
+        await store.save_feedback(saved.id, "up")
+        await store.save_feedback(saved.id, "down")
+        assert await store.get_feedback(saved.id) == "down"
+
+    run(make_store(), body)
+
+
 def test_recent_requests_are_newest_first_and_limited(make_store: MakeStore) -> None:
     async def body(store: Store) -> None:
         saved = [response(n) for n in range(5)]
@@ -178,6 +191,43 @@ def test_interventions_keep_order_and_return_the_last(make_store: MakeStore) -> 
         assert await store.recent_interventions(2) == [intervention(1), intervention(2)]
 
     run(make_store(), body)
+
+
+def test_stored_responses_ignore_fields_this_version_lacks() -> None:
+    """A row saved by a newer gateway still reads after an image rollback."""
+    saved = response().model_dump(mode="json")
+    saved["added_later"] = 1
+    saved["trace"]["also_added_later"] = {"x": 1}
+    assert stored_response(saved) == response_with_id(saved)
+    # The API models themselves stay strict.
+    with pytest.raises(ValidationError):
+        ChatResponse.model_validate(saved)
+
+
+def response_with_id(saved: dict) -> ChatResponse:
+    known = {k: v for k, v in saved.items() if k != "added_later"}
+    known["trace"] = {
+        k: v for k, v in saved["trace"].items() if k != "also_added_later"
+    }
+    return ChatResponse.model_validate(known)
+
+
+def test_postgres_reads_rows_with_unknown_trace_fields(postgres_url: str) -> None:
+    saved = response()
+
+    async def body(store: Store) -> None:
+        await store.save_request(saved)
+        async with await psycopg.AsyncConnection.connect(postgres_url) as conn:
+            await conn.execute(
+                "UPDATE requests SET response = jsonb_set(response, "
+                "'{trace,added_later}', '1') WHERE id = %s",
+                (saved.id,),
+            )
+            await conn.commit()
+        assert await store.get_request(saved.id) == saved
+        assert await store.recent_requests(1) == [saved]
+
+    run(PostgresStore(postgres_url, 10, connect_timeout=10), body)
 
 
 def test_memory_store_keeps_the_last_50_interventions() -> None:
@@ -718,6 +768,49 @@ def test_latest_release_changes_skip_confirmations_and_kept_records(
         await store.save_release_events(filler)
         changes = await store.latest_release_changes()
         assert [e for e in changes if e.backend == small] == [deploy]
+
+    run(make_store(), body)
+
+
+def test_canary_events_read_back_and_are_not_release_changes(
+    make_store: MakeStore,
+) -> None:
+    small = "qwen3-1.7b"
+    deploy = release_event(0, small, "deployed", "v2-good")
+    canary = ReleaseEvent(
+        at=datetime(2026, 11, 23, 12, 1, tzinfo=UTC),
+        backend=small,
+        action="canary_set",
+        version="v2-good",
+        rollback_target="base",
+        actor="operator",
+        # An operator reason that happens to hold the kept marker.
+        reason=f"try v3; {KEPT_REASON_MARKER}",
+        revision=2,
+        canary="v3",
+        canary_percent=10,
+        status="stable",
+    )
+    stop = canary.model_copy(
+        update={
+            "action": "canary_stopped",
+            "actor": "controller",
+            "reason": "canary v3 kept failing",
+            "revision": 3,
+            "canary": None,
+            "canary_percent": 0,
+        }
+    )
+
+    async def body(store: Store) -> None:
+        await store.save_release_events([deploy, canary])
+        assert await store.latest_release_events() == [canary]
+        await store.save_release_events([stop])
+        assert await store.recent_release_events(10) == [deploy, canary, stop]
+        assert await store.latest_release_events() == [stop]
+        # A canary change leaves the model's version alone, so the deploy is
+        # still its newest release change, and is not voided as kept.
+        assert await store.latest_release_changes() == [deploy]
 
     run(make_store(), body)
 

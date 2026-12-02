@@ -16,22 +16,42 @@ from prometheus_client import CONTENT_TYPE_LATEST
 
 from app_assignment_1 import __version__
 from app_assignment_1.auth import require_operator
+from app_assignment_1.chaos import (
+    NoActiveRun,
+    RunActive,
+    ScenarioUnavailable,
+    UnknownScenario,
+)
 from app_assignment_1.config import Settings, get_settings
 from app_assignment_1.jev import TypeSafeJevRouter, create_jev_http_client
 from app_assignment_1.labels import load_labels
 from app_assignment_1.logs import annotate, configure_logging
 from app_assignment_1.middleware import RequestContextMiddleware
+from app_assignment_1.probe_live import VLLMProbeScorer
 from app_assignment_1.ratelimit import RateLimiter
-from app_assignment_1.real_backends import open_vllm_backends
-from app_assignment_1.releases import AlreadyServing, NoRollbackTarget, UnknownVersion
+from app_assignment_1.real_backends import open_probe_scorer, open_vllm_backends
+from app_assignment_1.releases import (
+    AlreadyServing,
+    NoCanary,
+    NoRollbackTarget,
+    UnknownVersion,
+    Watching,
+)
 from app_assignment_1.router import MockJevRouter, Router
 from app_assignment_1.schemas import (
     BackendConfig,
     BackendMonitor,
     BackendName,
+    CanaryRequest,
+    ChaosOverview,
     ChatRequest,
     ChatResponse,
+    EscalationRequest,
+    EscalationState,
     FaultRequest,
+    FaultRun,
+    FeedbackRequest,
+    FeedbackResponse,
     HealthResponse,
     JevBreakerStatus,
     JevFaultConfig,
@@ -41,12 +61,14 @@ from app_assignment_1.schemas import (
     ReadyResponse,
     RecentRequest,
     ReleaseRequest,
+    StartRunRequest,
 )
 from app_assignment_1.service import (
     BackendUnavailable,
     DeadlineExceeded,
     Gateway,
     LastUsableBackend,
+    NoProbeScorer,
     NotAMock,
     ReleaseNotSaved,
     ReleaseSaveUnknown,
@@ -149,6 +171,17 @@ def create_app(
                 else None
             )
             gateway = Gateway(configured, chosen, backends, store=opened)
+            # The probe signal: the real scorer when its scoring server is
+            # configured, else none (the operator route then answers 409).
+            scorer: VLLMProbeScorer | None
+            if configured.provider_mode == "real":
+                scorer = await open_probe_scorer(configured, stack)
+            else:
+                scorer = None
+            if scorer is not None:
+                gateway.install_probe_scorer(scorer)
+                if "escalation_probe_threshold" not in configured.model_fields_set:
+                    gateway.escalation_probe_threshold = scorer.threshold
             await opened.open()
             await gateway.restore_releases()
             await gateway.restore()
@@ -278,6 +311,23 @@ def create_app(
             raise HTTPException(404, "Request not found or no longer retained")
         return result
 
+    @app.post(
+        "/v1/requests/{request_id}/feedback",
+        response_model=FeedbackResponse,
+        responses={404: {"description": "Request not found or no longer retained"}},
+    )
+    async def post_feedback(
+        request_id: UUID, payload: FeedbackRequest, request: Request
+    ) -> FeedbackResponse:
+        """Save a thumbs up or down for a reply. Sending it again replaces the
+        earlier rating. Only the rating is kept, never any text."""
+        gateway: Gateway = request.app.state.gateway
+        if await gateway.store.get_request(request_id) is None:
+            raise HTTPException(404, "Request not found or no longer retained")
+        await gateway.store.save_feedback(request_id, payload.rating)
+        annotate(feedback=payload.rating)
+        return FeedbackResponse(id=request_id, rating=payload.rating)
+
     @app.get(
         "/v1/ready",
         response_model=ReadyResponse,
@@ -320,6 +370,8 @@ def create_app(
                     model=r.trace.model,
                     fallback_reason=r.trace.fallback_reason,
                     format_check=r.trace.format_check,
+                    version_id=r.trace.version_id,
+                    canary=r.trace.canary,
                 )
                 for r in await gateway.store.recent_requests(20)
             ],
@@ -448,6 +500,116 @@ def create_app(
         except ReleasesNotLoaded:
             raise HTTPException(503, NOT_LOADED) from None
 
+    @app.get(
+        "/v1/operator/escalation",
+        response_model=EscalationState,
+        dependencies=[Depends(require_operator)],
+    )
+    async def get_escalation(request: Request) -> EscalationState:
+        """The escalation signal and thresholds now in force."""
+        gateway: Gateway = request.app.state.gateway
+        return gateway.escalation_state()
+
+    @app.post(
+        "/v1/operator/escalation",
+        response_model=EscalationState,
+        dependencies=[Depends(require_operator)],
+        responses={409: {"description": "No probe scorer is installed"}},
+    )
+    async def set_escalation(
+        payload: EscalationRequest, request: Request
+    ) -> EscalationState:
+        """Pick the escalation signal (`off`, `token_confidence` or `probe`)
+        without a restart, and optionally its threshold. Lost on restart."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.set_escalation(payload)
+        except NoProbeScorer:
+            raise HTTPException(
+                409, "No probe scorer is installed, so the probe signal can't be used"
+            ) from None
+
+    @app.post(
+        "/v1/operator/models/{name}/canary",
+        response_model=ModelRelease,
+        dependencies=[Depends(require_operator)],
+        responses={
+            404: {"description": "The model has no such version"},
+            409: {
+                "description": "The model serves that version or already runs it"
+                " at that share, or its release is under watch"
+            },
+            503: {
+                "description": "The change was not made: it could not be saved,"
+                " or the saved releases could not be read"
+            },
+        },
+    )
+    async def set_canary(
+        name: BackendName, payload: CanaryRequest, request: Request
+    ) -> ModelRelease:
+        """Send `percent` percent of requests to another version of a model,
+        picked by request ID. Canary calls never reach the controller or the
+        release watch; if they keep failing, the gateway stops the canary.
+        Promote it by deploying its version with /release."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return await gateway.set_canary(
+                name, payload.version, payload.percent, payload.reason
+            )
+        except UnknownVersion:
+            raise HTTPException(
+                404, f"{name} has no version {payload.version}"
+            ) from None
+        except AlreadyServing:
+            raise HTTPException(
+                409, f"{name} already runs {payload.version} at that share"
+            ) from None
+        except Watching:
+            raise HTTPException(
+                409, f"{name} is under watch; wait for it to be confirmed"
+            ) from None
+        except ReleaseNotSaved:
+            raise HTTPException(
+                503, "The release change could not be saved; nothing changed"
+            ) from None
+        except ReleaseSaveUnknown:
+            raise HTTPException(503, UNKNOWN_SAVE) from None
+        except ReleasesNotLoaded:
+            raise HTTPException(503, NOT_LOADED) from None
+
+    @app.post(
+        "/v1/operator/models/{name}/canary/stop",
+        response_model=ModelRelease,
+        dependencies=[Depends(require_operator)],
+        responses={
+            409: {"description": "The model runs no canary"},
+            503: {
+                "description": "The change was not made: it could not be saved,"
+                " or the saved releases could not be read"
+            },
+        },
+    )
+    async def stop_canary(
+        name: BackendName, request: Request, payload: OperatorRequest | None = None
+    ) -> ModelRelease:
+        """End a model's canary: every request gets its release again."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return await gateway.stop_canary(
+                name, (payload or OperatorRequest()).reason
+            )
+        except NoCanary:
+            raise HTTPException(409, f"{name} runs no canary") from None
+        except ReleaseNotSaved:
+            raise HTTPException(
+                503, "The release change could not be saved; nothing changed"
+            ) from None
+        except ReleaseSaveUnknown:
+            raise HTTPException(503, UNKNOWN_SAVE) from None
+        except ReleasesNotLoaded:
+            raise HTTPException(503, NOT_LOADED) from None
+
     @app.post(
         "/v1/faults",
         response_model=BackendConfig,
@@ -479,6 +641,49 @@ def create_app(
             return gateway.set_jev_fault(payload)
         except NotAMock:
             raise HTTPException(409, "Jev is real, not the mock") from None
+
+    @app.get("/v1/faults/runs", response_model=ChaosOverview)
+    async def list_runs(request: Request) -> ChaosOverview:
+        """The chaos scenarios, the active run and the recent runs. No token:
+        it shows what a run measured, and changes nothing."""
+        gateway: Gateway = request.app.state.gateway
+        return gateway.chaos.overview()
+
+    @app.post(
+        "/v1/faults/runs",
+        response_model=FaultRun,
+        dependencies=[Depends(require_operator)],
+        responses={
+            404: {"description": "No scenario has that id"},
+            409: {"description": "A run is active, or the scenario cannot run here"},
+        },
+    )
+    async def start_run(payload: StartRunRequest, request: Request) -> FaultRun:
+        """Start a chaos scenario for `duration_seconds`. The run clears its
+        faults when the time is up; one run at a time."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.chaos.start(payload.scenario, payload.duration_seconds)
+        except UnknownScenario:
+            raise HTTPException(404, f"No scenario {payload.scenario}") from None
+        except RunActive as exc:
+            raise HTTPException(409, f"Run {exc} is still active") from None
+        except ScenarioUnavailable as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.delete(
+        "/v1/faults/runs/active",
+        response_model=FaultRun,
+        dependencies=[Depends(require_operator)],
+        responses={404: {"description": "No run is active"}},
+    )
+    async def stop_run(request: Request) -> FaultRun:
+        """End the active run now and clear its faults."""
+        gateway: Gateway = request.app.state.gateway
+        try:
+            return gateway.chaos.stop()
+        except NoActiveRun:
+            raise HTTPException(404, "No run is active") from None
 
     # Internal only: Caddy does not proxy /metrics, and it stays out of /v1 and
     # the OpenAPI docs. Prometheus scrapes it on the Compose network.

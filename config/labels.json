@@ -192,7 +192,7 @@
   {
     "label": "get_physical_card",
     "banking77_name": "get_physical_card",
-    "description": "Wants a physical card."
+    "description": "Wants to find or receive their card's PIN."
   },
   {
     "label": "getting_spare_card",

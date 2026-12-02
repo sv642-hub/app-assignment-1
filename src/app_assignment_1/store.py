@@ -14,7 +14,7 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from loguru import logger
@@ -25,11 +25,14 @@ from psycopg_pool import AsyncConnectionPool
 from app_assignment_1.config import PUBLIC_DATABASE_PASSWORD, Settings
 from app_assignment_1.records import JevAssessment, ReplyCheck
 from app_assignment_1.schemas import (
+    CANARY_ACTIONS,
     KEPT_REASON_MARKER,
     ChatResponse,
     Intervention,
     MonitorSample,
+    Rating,
     ReleaseEvent,
+    Trace,
 )
 
 MIGRATIONS = Path(__file__).parent / "migrations"
@@ -76,6 +79,15 @@ class Store(Protocol):
 
     async def recent_requests(self, limit: int) -> list[ChatResponse]:
         """Up to `limit` retained requests, newest first."""
+        ...
+
+    async def save_feedback(self, request_id: UUID, rating: Rating) -> None:
+        """Keep a thumbs up or down for a reply. One rating per request: a new
+        one replaces the old."""
+        ...
+
+    async def get_feedback(self, request_id: UUID) -> Rating | None:
+        """The rating saved for a reply, or None."""
         ...
 
     async def save_interventions(self, items: Sequence[Intervention]) -> None:
@@ -160,6 +172,7 @@ class MemoryStore:
         # Two per request, so this keeps about as many calls as requests.
         self.jev_assessments: deque[JevAssessment] = deque(maxlen=2 * limit)
         self.reply_checks: deque[ReplyCheck] = deque(maxlen=limit)
+        self.feedback: OrderedDict[UUID, Rating] = OrderedDict()
         # About two per request: a failure sample and a semantic one.
         self.monitor_samples: deque[MonitorSample] = deque(maxlen=4 * limit)
         self.monitor_sample_ids: set[UUID] = set()
@@ -203,6 +216,17 @@ class MemoryStore:
     async def recent_requests(self, limit: int) -> list[ChatResponse]:
         """Return the newest kept requests, newest first."""
         return list(self.requests.values())[::-1][:limit]
+
+    async def save_feedback(self, request_id: UUID, rating: Rating) -> None:
+        """Keep a rating, bounded like the request history."""
+        self.feedback[request_id] = rating
+        self.feedback.move_to_end(request_id)
+        while len(self.feedback) > self.limit:
+            self.feedback.popitem(last=False)
+
+    async def get_feedback(self, request_id: UUID) -> Rating | None:
+        """Return the kept rating, or None."""
+        return self.feedback.get(request_id)
 
     async def save_interventions(self, items: Sequence[Intervention]) -> None:
         """Keep interventions."""
@@ -443,7 +467,31 @@ class PostgresStore:
                 "SELECT response FROM requests WHERE id = %s", (request_id,)
             )
             row = await cur.fetchone()
-        return None if row is None else ChatResponse.model_validate(row[0])
+        return None if row is None else stored_response(row[0])
+
+    async def save_feedback(self, request_id: UUID, rating: Rating) -> None:
+        """Insert or replace the rating for a request."""
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO reply_feedback (request_id, rating, updated_at)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (request_id)
+                DO UPDATE SET rating = EXCLUDED.rating,
+                              updated_at = EXCLUDED.updated_at
+                """,
+                (request_id, rating, datetime.now(UTC)),
+            )
+
+    async def get_feedback(self, request_id: UUID) -> Rating | None:
+        """Read the rating saved for a request, or None."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT rating FROM reply_feedback WHERE request_id = %s",
+                (request_id,),
+            )
+            row = await cur.fetchone()
+        return None if row is None else row[0]  # type: ignore[no-any-return]
 
     async def recent_requests(self, limit: int) -> list[ChatResponse]:
         """Read the newest requests, newest first."""
@@ -452,7 +500,7 @@ class PostgresStore:
                 "SELECT response FROM requests ORDER BY seq DESC LIMIT %s", (limit,)
             )
             rows = await cur.fetchall()
-        return [ChatResponse.model_validate(row[0]) for row in rows]
+        return [stored_response(row[0]) for row in rows]
 
     async def save_interventions(self, items: Sequence[Intervention]) -> None:
         """Insert interventions."""
@@ -568,8 +616,9 @@ class PostgresStore:
                 await cur.executemany(
                     """
                     INSERT INTO model_releases (at, backend, action, version,
-                        from_version, rollback_target, actor, reason, revision)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        from_version, rollback_target, actor, reason, revision,
+                        canary, canary_percent, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (backend, revision) DO NOTHING
                     RETURNING backend
                     """,
@@ -584,6 +633,9 @@ class PostgresStore:
                             e.actor,
                             e.reason,
                             e.revision,
+                            e.canary,
+                            e.canary_percent,
+                            e.status,
                         )
                         for e in items
                     ],
@@ -672,6 +724,7 @@ class PostgresStore:
                     SELECT 1 FROM model_releases AS k
                     WHERE k.backend = m.backend AND k.revision = m.revision + 1
                       AND k.from_version IS NULL AND position(%s IN k.reason) > 0
+                      AND k.action NOT IN ('canary_set', 'canary_stopped')
                   )
                 ORDER BY m.backend, m.revision DESC
                 """,
@@ -696,13 +749,19 @@ class PostgresStore:
 def _is_kept(event: ReleaseEvent) -> bool:
     """A record of a model keeping its release after an operator change that
     was not confirmed as saved. It has no from_version, which no deploy or
-    rollback lacks, and the operator does not write its reason."""
-    return event.from_version is None and KEPT_REASON_MARKER in event.reason
+    rollback lacks, and the operator does not write its reason. A canary
+    event has no from_version either, but its reason is the operator's, so
+    its action tells it apart."""
+    return (
+        event.from_version is None
+        and event.action not in CANARY_ACTIONS
+        and KEPT_REASON_MARKER in event.reason
+    )
 
 
 RELEASE_COLUMNS = (
     "at, backend, action, version, from_version, rollback_target, actor, reason,"
-    " revision"
+    " revision, canary, canary_percent, status"
 )
 
 
@@ -758,6 +817,23 @@ async def migrate(conn: AsyncConnection) -> list[str]:
     if applied_now:
         logger.info("Applied database migrations: {}", ", ".join(applied_now))
     return applied_now
+
+
+def stored_response(data: dict[str, Any]) -> ChatResponse:
+    """Read a saved ChatResponse, ignoring fields this version does not know.
+
+    A newer gateway may have saved fields that this one lacks, for example
+    after the image is rolled back. The API models stay strict; only reads
+    from the store are lenient. Images from before the canary splitter do
+    not have this, so rolling back past it breaks reads (docs/CANARY.md).
+    """
+    known = {
+        key: value for key, value in data.items() if key in ChatResponse.model_fields
+    }
+    trace = known.get("trace")
+    if isinstance(trace, dict):
+        known["trace"] = {k: v for k, v in trace.items() if k in Trace.model_fields}
+    return ChatResponse.model_validate(known)
 
 
 def create_store(settings: Settings) -> Store:

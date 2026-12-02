@@ -340,3 +340,18 @@ def test_no_metrics_ignores_an_explicit_source(e2e, monkeypatch, tmp_path, capsy
         )
     assert code == 0
     assert "SKIP: Prometheus counters" in capsys.readouterr().out
+
+
+def test_results_json_has_checks_routes_timings_and_versions(
+    e2e, monkeypatch, tmp_path
+):
+    out = tmp_path / "e2e.json"
+    with TestClient(create_app(settings_for(tmp_path))) as client:
+        serve(e2e, monkeypatch, client)
+        assert e2e.main(["--base-url", "http://test", "--results-json", str(out)]) == 0
+    data = json.loads(out.read_text())
+    assert data["failed"] == 0 and data["checks"] and data["requests"]
+    request = data["requests"][0]
+    assert {"route", "model", "round_trip_ms", "gateway_latency_ms"} <= set(request)
+    assert "settings_version" in data["versions"]
+    assert "reply" not in request and "message" not in request

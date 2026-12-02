@@ -14,6 +14,7 @@ import {
   lostCardReply,
   outageHealth,
   rolledBackHealth,
+  canaryHealth,
   semanticActionHealth,
 } from "./test/fixtures.js";
 
@@ -66,6 +67,41 @@ describe("Chat", () => {
     // The model and timings stay behind Show details.
     expect(screen.queryByText(/qwen3/)).not.toBeInTheDocument();
     expect(screen.queryByText(/ms\b/)).not.toBeInTheDocument();
+  });
+
+  it("saves a thumbs up or down, and lets the customer change it", async () => {
+    const gateway = fakeGateway();
+    const user = renderWith(gateway);
+    await user.click(screen.getByRole("button", { name: "I lost my card" }));
+    await screen.findByText(/Freeze your card in the fictional app/);
+
+    const up = screen.getByRole("button", { name: "Helpful" });
+    const down = screen.getByRole("button", { name: "Not helpful" });
+    expect(up).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(up);
+    expect(up).toHaveAttribute("aria-pressed", "true");
+    await user.click(up);
+    await user.click(down);
+    expect(down).toHaveAttribute("aria-pressed", "true");
+    expect(up).toHaveAttribute("aria-pressed", "false");
+    // The second click on the same thumb sent nothing.
+    expect(gateway.rated).toEqual([
+      { id: "262a55b9-3baa-4e0b-8abc-58fb91432cf2", rating: "up" },
+      { id: "262a55b9-3baa-4e0b-8abc-58fb91432cf2", rating: "down" },
+    ]);
+  });
+
+  it("says so when the rating could not be saved, and keeps it unchosen", async () => {
+    const gateway = fakeGateway({ feedback: () => gateway.json({ detail: "x" }, 404) });
+    const user = renderWith(gateway);
+    await user.click(screen.getByRole("button", { name: "I lost my card" }));
+    await screen.findByText(/Freeze your card in the fictional app/);
+
+    await user.click(screen.getByRole("button", { name: "Helpful" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save that");
+    expect(screen.getByRole("button", { name: "Helpful" })).toHaveAttribute("aria-pressed", "false");
   });
 
   it("opens the details with the policy card and trace", async () => {
@@ -349,6 +385,27 @@ describe("Releases", () => {
     expect(rows[1]).toHaveTextContent("controller");
     await openTab(user, "Interventions");
     expect(screen.getByRole("table", { name: "Interventions" })).toHaveTextContent("rolled back");
+  });
+
+  it("shows a running canary and names canary changes in the history", async () => {
+    const user = renderWith(fakeGateway({ health: canaryHealth }));
+    await user.click(screen.getByRole("button", { name: "Health" }));
+    await openTab(user, "Releases");
+
+    const table = screen.getByRole("table", { name: "Releases" });
+    const small = within(table).getByText("qwen3-1.7b").closest("tr");
+    expect(small).toHaveTextContent("v2-faster on 10%");
+    const large = within(table).getByText("qwen3-4b").closest("tr");
+    expect(large).not.toHaveTextContent("%");
+
+    const history = screen.getByRole("table", { name: "Release history" });
+    const rows = within(history).getAllByRole("row");
+    // Newest first. A canary never reads as a rollback of the model.
+    expect(rows[1]).toHaveTextContent("canary v2-faster on 10% of requests");
+    expect(rows[2]).toHaveTextContent("canary stopped");
+    expect(rows[2]).toHaveTextContent("controller");
+    expect(rows[3]).toHaveTextContent("canary v2-bad-format on 20% of requests");
+    expect(history).not.toHaveTextContent("rolled back");
   });
 
   it("hides the card for a gateway without releases", async () => {

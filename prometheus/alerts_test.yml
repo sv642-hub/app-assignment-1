@@ -253,6 +253,7 @@ tests:
             exp_annotations:
               runbook_url: https://github.com/sv642-hub/app-assignment-1/blob/main/docs/MONITORING.md#vllmdown
               summary: Cannot scrape vLLM at small:8001
+              description: Prometheus has failed to scrape this vLLM server for two minutes.
       - eval_time: 3m
         alertname: VLLMDown
         exp_alerts: []
