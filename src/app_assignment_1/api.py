@@ -32,6 +32,8 @@ from app_assignment_1.schemas import (
     ChatRequest,
     ChatResponse,
     FaultRequest,
+    FeedbackRequest,
+    FeedbackResponse,
     HealthResponse,
     JevBreakerStatus,
     JevFaultConfig,
@@ -277,6 +279,23 @@ def create_app(
         if result is None:
             raise HTTPException(404, "Request not found or no longer retained")
         return result
+
+    @app.post(
+        "/v1/requests/{request_id}/feedback",
+        response_model=FeedbackResponse,
+        responses={404: {"description": "Request not found or no longer retained"}},
+    )
+    async def post_feedback(
+        request_id: UUID, payload: FeedbackRequest, request: Request
+    ) -> FeedbackResponse:
+        """Save a thumbs up or down for a reply. Sending it again replaces the
+        earlier rating. Only the rating is kept, never any text."""
+        gateway: Gateway = request.app.state.gateway
+        if await gateway.store.get_request(request_id) is None:
+            raise HTTPException(404, "Request not found or no longer retained")
+        await gateway.store.save_feedback(request_id, payload.rating)
+        annotate(feedback=payload.rating)
+        return FeedbackResponse(id=request_id, rating=payload.rating)
 
     @app.get(
         "/v1/ready",

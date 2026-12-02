@@ -8,6 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Added
+- Thumbs up and down on each reply: `POST /v1/requests/{id}/feedback` and two buttons in the chat. Only the rating is kept, never any text (#41).
 - `run_eval.py --save-completion`: keeps each raw vLLM completion and its tokens, for the linear probe's dev run.
 - Optional second Jev call that checks each reply, off by default (#133).
 - Escalation to Qwen3-4B when the small model's intent confidence is low, off by default (#134).

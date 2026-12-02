@@ -98,6 +98,23 @@ class ChatResponse(StrictModel):
     trace: Trace
 
 
+Rating = Literal["up", "down"]
+
+
+class FeedbackRequest(StrictModel):
+    """The body of `POST /v1/requests/{id}/feedback`: a thumbs up or down.
+    There is no free-text field, so no customer text can arrive here."""
+
+    rating: Rating
+
+
+class FeedbackResponse(StrictModel):
+    """The rating now saved for a reply."""
+
+    id: UUID
+    rating: Rating
+
+
 class LabelConfig(StrictModel):
     """One option that Jev and the Qwen backends classify a message into."""
 

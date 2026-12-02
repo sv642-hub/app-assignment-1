@@ -35,6 +35,14 @@ export function sendChat(message) {
   });
 }
 
+export function sendFeedback(id, rating) {
+  return request(`/v1/requests/${encodeURIComponent(id)}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rating }),
+  });
+}
+
 export function getHealth() {
   return request("/v1/health");
 }
