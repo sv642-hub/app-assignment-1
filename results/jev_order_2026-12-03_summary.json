@@ -1,0 +1,67 @@
+{
+  "attempts": 7956,
+  "answered_calls": 7956,
+  "calls_by_order": {
+    "standard_first": {
+      "planned": 3978,
+      "answered": 3978,
+      "failed_attempts": {}
+    },
+    "complex_first": {
+      "planned": 3978,
+      "answered": 3978,
+      "failed_attempts": {}
+    }
+  },
+  "messages_sampled": 1989,
+  "messages_answered_in_both_orders": 1989,
+  "messages_answered_in_one_order_only": 0,
+  "paired_coverage": 1.0,
+  "headline_coverage": 1.0,
+  "flip_minus_same_order": {
+    "mean": 0.01256913021618904,
+    "low": 0.007541478129713423,
+    "high": 0.01809954751131222,
+    "n": 1989
+  },
+  "verdict": "flips exceed same-order disagreement",
+  "flip_rate": {
+    "mean": 0.020110608345902465,
+    "low": 0.014580191050779285,
+    "high": 0.02589240824534942,
+    "n": 1989
+  },
+  "same_order_disagreement": {
+    "mean": 0.007541478129713424,
+    "low": 0.0047762694821518355,
+    "high": 0.010809451985922574,
+    "n": 1989
+  },
+  "first_position_rate": {
+    "mean": 0.5015082956259427,
+    "low": 0.4987430869783811,
+    "high": 0.5042735042735043,
+    "n": 1989
+  },
+  "standard_rate_gap": {
+    "mean": 0.0030165912518853697,
+    "low": -0.0025138260432378086,
+    "high": 0.008547008547008548,
+    "n": 1989
+  },
+  "p_standard_gap": {
+    "mean": 0.00307440925087984,
+    "low": 0.0009400452488687787,
+    "high": 0.005125691302161891,
+    "n": 1989
+  },
+  "latency_ms_all_attempts": {
+    "p50": 80.0,
+    "p95": 140.25
+  },
+  "latency_ms_answered": {
+    "p50": 80.0,
+    "p95": 140.25
+  },
+  "tokens_per_answered_call": 3124.1913021618902
+}

@@ -8,6 +8,54 @@ Rules for this folder:
 - Never edit a committed run file. A new run gets new files and a new section.
 - Each section says the date, the command, the settings and what was measured. Do not claim more than the files show.
 
+## Jev route-order and reply-check order runs (December 3, 2026 UTC)
+
+Two runs on the same day: a re-measure of the November 29 route-order run, and the first real run of the same test on the reply check (the second Jev call, which sees the message and the reply).
+
+Files:
+- `jev_order_2026-12-03.jsonl` and `jev_order_2026-12-03_summary.json`: the first call. Same layout as the November 29 files below.
+- `jev_order_reply_2026-12-03.jsonl` and `jev_order_reply_2026-12-03_summary.json`: the reply check. Its result lines also have `fit`, `p_fits` and `fit_order`, and the summary repeats the measures for the `fit` question under `fit`. No message or reply text.
+
+Run on the CPU instance with main at `d833c05`, real Jev and, for the replies, the real small model (`qwen3-1.7b`):
+
+```bash
+uv run python scripts/evaluate_jev_order.py generate-replies --target small --out results/replies.jsonl
+uv run python scripts/evaluate_jev_order.py run --mode reply --replies results/replies.jsonl --out results/jev_order_reply.jsonl --max-calls 8000
+uv run python scripts/evaluate_jev_order.py run --out results/jev_order.jsonl --max-calls 8000
+uv run python scripts/evaluate_jev_order.py summarize results/jev_order_reply.jsonl
+uv run python scripts/evaluate_jev_order.py summarize results/jev_order.jsonl
+```
+
+The output files were renamed with the date when committed.
+
+Settings: Jev `jev-1.14.0`, option set `labels-9d8ce218d535` (November 29 used `labels-56bbb4503e71`; the `get_physical_card` description changed in between, so the first call's intent question is not identical), seed 6700, 2 repeats, 15 s timeout. Each run: 1,989 dev-split messages x 2 orders x 2 repeats = 7,956 calls, all answered, none failed. Each value has a 95% bootstrap interval over messages.
+
+Route question:
+
+| Measure | First call, Nov 29 | First call, Dec 3 | Reply check, Dec 3 |
+| --- | --- | --- | --- |
+| Flip rate | 1.76% (1.28–2.26) | 2.01% (1.46–2.59) | 3.57% (2.89–4.35) |
+| Same-order disagreement | 1.03% (0.70–1.38) | 0.75% (0.48–1.08) | 1.03% (0.70–1.36) |
+| Flip rate minus same-order disagreement | 0.73 pts (0.35–1.13) | 1.26 pts (0.75–1.81) | 2.54 pts (1.89–3.27) |
+| Rate of picking the option listed first | 50.0% (49.8–50.3) | 50.2% (49.9–50.4) | 49.4% (49.0–49.8) |
+| `standard` rate, standard-first minus complex-first | 0.08 pts (−0.40 to 0.58) | 0.30 pts (−0.25 to 0.85) | −1.18 pts (−1.94 to −0.40) |
+| `p_standard`, standard-first minus complex-first | 0.35 pts (0.14–0.56) | 0.31 pts (0.09–0.51) | −0.94 pts (−1.22 to −0.66) |
+| Latency p50 / p95 | 77 ms / 114 ms | 80 ms / 140 ms | 81 ms / 141 ms |
+| Tokens per call | about 3,119 | about 3,124 | about 3,300 |
+
+Reply check, `fit` question: flip rate 0.65% (0.38–0.98), same-order disagreement 0.38% (0.18–0.63), difference 0.28 pts (0.03–0.58), first-listed option picked 50.1% (50.0–50.3). Jev answered `fits` on 17.5% of calls.
+
+What it means:
+- Swapping the order changes the route more often than repeat noise, in both calls, and more in the reply check.
+- The reply check shows no preference for the first option. It leans slightly to the option listed second (first-listed picked 49.4%).
+- The first call's difference was 0.53 pts higher on December 3 than on November 29 (95% interval 0.05–1.03, paired by message). These runs cannot say whether the label description or Jev changed it.
+
+Limits:
+- The reply check reverses the `route` and `fit` options together, so its route flips cannot be put down to route order alone.
+- Most replies were the same fixed text. Of the 1,989 replies, 1,307 were the "no policy card" reply, 482 a policy-card reply, 198 a no-match reply and 2 the format fallback (only 10 intents have cards).
+- By reply type, the route difference was 1.87 pts (0.83–3.32) on card replies, 3.10 pts (2.18–4.06) on "no policy card" replies and 0.51 pts (0.00–1.52) on no-match replies. This split needs the replies file, which holds reply text and is not committed, so it cannot be recomputed from this folder.
+- Replies came from the small model only, and messages from the dev split only.
+
 ## Jev route-order run (November 29, 2026)
 
 Does swapping the order of the two route options (`standard`, `complex`) change Jev's route? Proposal in #86, script in #90 (`scripts/evaluate_jev_order.py`).
