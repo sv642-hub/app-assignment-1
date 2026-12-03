@@ -234,7 +234,7 @@ components:
       - built: "Demo script (docs/CHAOS_DEMO.md); tester walkthrough"
       - built: "Scenarios A-E (20), measured on a local stack (mocks)"
       - built: Run API and timed runs (mocks)
-      - built: "F and G (8) run on stacks (Dec 2); F1, F3 all real"
+      - built: "F and G (8) run on real Jev + Qwen (Dec 2-3)"
       - built: "H1-H4 on the real models (Dec 2)"
 
   evaluation:
@@ -248,6 +248,7 @@ components:
       - todo: Fresh set, 300 messages; split not agreed
       - built: Banking77 dev split (seeded, 20% per intent)
       - built: "Jev route-order run (Nov 29): small effect"
+      - built: "Reply-check order run (Dec 3): small effect"
 
   reports:
     title: Reports and artifacts
