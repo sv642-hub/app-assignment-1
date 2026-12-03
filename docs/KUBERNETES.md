@@ -13,11 +13,18 @@ The gateway runs as **one process** (`uvicorn` with one worker) behind Caddy. Th
 | **Jev circuit breaker** | `breaker.py`, in memory, not saved anywhere | Each copy trips on its own failures. A copy that has not seen failures keeps calling a broken Jev, each call waiting up to the 2 s timeout | This one can stay per copy: each copy protecting itself is acceptable. A shared breaker (Redis) is better if Jev calls are expensive |
 | **Semantic monitor window and baseline** | `semantic.py`, in memory | Same as the monitor windows | Same fix: compute from the saved Jev assessments |
 | **Injected faults** (`/v1/faults`) | In memory, on the backend objects | A fault set on one copy affects half the traffic. This is a test tool, so the simplest fix is to refuse `/v1/faults` unless there is one copy | Keep it out of production, or store it with the other shared state |
+| **Rate limit** (a token bucket per client, for `/v1/chat` and `/v1/chat/stream`) | `ratelimit.py`, in memory | A client spread over two copies can send up to twice the limit | Count in Redis, or limit at the ingress |
+| **Canary failure window** | `CanaryGuard` in `release.py`, in memory. The canary itself is part of the release history | Each copy counts only its own canary failures, so a bad canary is stopped later. The copy that stops it saves the stop, but the others keep sending it traffic until they reload releases | Reload releases as above, and count canary outcomes in shared state |
+| **Escalation signal and thresholds** set by an operator | `Gateway` attributes, in memory, lost on restart | Only the copy that got the call changes | Save the setting in Postgres; copies read it |
+| **Chaos runs** (`/v1/faults/runs`) | `chaos.py`, in memory | The run, its timer and its timeline exist on one copy; a status request may reach the other and see no run | Same as injected faults: run with one copy |
+| **Background tasks** (reply checks and store writes still in flight) | Tasks inside the process | A copy that is stopped can lose them. Each copy has its own reply-check limit, so the total limit doubles | Finish them on shutdown with enough grace time, or put the work on a queue |
 | **Usage counters** and the numbers in `/v1/health` | In memory | `/v1/health` shows the copy that answered, so refreshing the page changes the numbers | Compute from Postgres, or sum the per-copy Prometheus series |
 | **Pending intervention writes** | A queue per process, retried on the next request | Each copy retries its own. If a copy dies, its queue is lost | Write synchronously, or use a database outbox table |
 | **Memory store** (tests, `APP_STORE=memory`) | In memory | Not shared at all | Refuse `memory` when more than one copy is configured; Postgres is already the Compose default |
 
-Prometheus metrics are fine: each copy exposes its own `/metrics`, and Prometheus scrapes every copy. The alert queries sum across copies, so only the labels need an instance dimension.
+Each copy would expose its own `/metrics`. Today `prometheus/prometheus.yml` scrapes the single target `gateway:8000`, so Prometheus would need to discover every copy. Some alerts already sum across copies (503 share, Jev fallbacks, p95 latency); the per-model ones would fire once per copy.
+
+The gateway keeps no login or customer session, so there are no sessions to move and the ingress needs no sticky routing.
 
 ## What is already safe
 

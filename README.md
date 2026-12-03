@@ -216,7 +216,7 @@ docker compose logs --tail=100
 docker compose down
 ```
 
-In Compose, request history and interventions are kept in Postgres and survive a gateway restart. Run one gateway worker: the monitor's windows are still per process. No model volume is needed for this prototype. JSON configuration persists in the repository and is mounted read-only.
+In Compose, request history and interventions are kept in Postgres and survive a gateway restart. Run one gateway worker: the monitor's windows are still per process. [docs/KUBERNETES.md](docs/KUBERNETES.md) lists what would break with two copies, how to move that state out, and how Kubernetes could run the stack (not implemented). No model volume is needed for this prototype. JSON configuration persists in the repository and is mounted read-only.
 
 ## Storage
 
