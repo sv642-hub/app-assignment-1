@@ -20,13 +20,42 @@ Two choices shaped everything else. First, every outside dependency (Jev and bot
 
 ## Results
 
-**The models on their own.** On the official Banking77 test set (3,080 messages), called directly at temperature 0, Qwen3-1.7B reached 0.544 accuracy and Qwen3-4B 0.658. The best any router could do by choosing between the two for each message is 0.697, and it would only need the large model for about 16% of messages. That gap is the prize routing competes for. Getting clean numbers took work. Our first run scored 0.344 and 0.387, because more than a third of replies failed the format check and right answers were being thrown away. Building replies from the cards and tightening the schema brought format failures down to zero on both models.
+**Quality.** Called directly at temperature 0 on the official Banking77 test set (3,080 messages), Qwen3-1.7B reached 0.544 accuracy and Qwen3-4B 0.658. An oracle that picks the better model per message would reach 0.697 and need the large model for only about 16% of messages; that gap is the prize routing competes for. Our first run scored 0.344 and 0.387 because over a third of replies failed the format check. Building replies from the cards and tightening the schema brought format failures to zero. On December 2 we sent the 1,989-message development split through the full system with real Jev and real Qwen. Jev sent 27% of messages to the large model. Median latency was 578 ms (95th percentile 1.6 s), inside our targets of 2 s for the small model and 4 s for the large one.
 
-**The whole gateway.** On December 2 we sent the 1,989-message Banking77 development split through the full system with real Jev and real Qwen. The gateway scored 0.549 accuracy (95% interval 0.527 to 0.571), against 0.518 for the small model alone. Jev sent 27% of messages to the large model, nothing failed the format check, and median latency was 578 ms with a 95th percentile of 1.6 s, well inside our proposed targets (2 s for the small model, 4 s for the large one). The gain is modest, and part of it may come from the schema change, which the small-model baseline predates. The honest summary is that Jev's routing helps a little and does not come close to the oracle.
+| System | Messages | Accuracy | Note |
+|---|---:|---:|---|
+| Qwen3-1.7B alone | 3,080 | 0.544 | official test set |
+| Qwen3-4B alone | 3,080 | 0.658 | official test set |
+| Oracle (best of the two) | 3,080 | 0.697 | large on ~16% |
+| Qwen3-1.7B alone | 1,989 | 0.518 | development split |
+| Whole gateway | 1,989 | 0.549 | CI 0.527–0.571 |
+| Probe escalation (replay) | 1,989 | 0.644 | 30% escalated |
 
-**Knowing when the small model is wrong.** The gateway can send a message on to the large model when the small one seems unsure. Using the small model's own token probability for this barely beats chance: its scores pile up near 1, and on held-out data it separates right from wrong answers with an AUROC of only 0.681. A linear probe trained on the small model's internal activations at the intent label does far better, at 0.981. When we replayed saved answers and let the probe escalate its least confident 30% of replies, accuracy rose to 0.644, which matches sending every message to the large model while paying for it on less than a third of them. This is a replay of saved answers, not a live measurement. Reading activations from the serving engine directly doubled latency in a trial run, so the live version uses a separate scoring server. That code is merged and switched off, and the server itself has not run yet.
+The gateway's gain is modest, and part of it may come from the schema change, which the small-model baseline predates. Jev's routing helps a little and does not come close to the oracle. The probe row is a replay of saved answers, not a live measurement: the small model's own token probability separates right from wrong answers poorly (AUROC 0.681), while a linear probe on its internal activations reaches 0.981. Reading activations from the serving engine doubled latency, so the live version uses a separate scoring server; that code is merged and switched off, and the server has not run yet.
 
-**Recovery.** On mocks, the controller disabled a broken model after about six requests (roughly 3 s), with no false alarms in a ten-minute healthy run. On the real models, outages, malformed output and wrong intents were each caught in 8.5 to 12.7 s, with no 503 errors. The hang was the exception. It took 186 s to disable, and each customer routed to the hung model waited about 31 s. We added a 6 s per-call limit and a rule that disables a model after three timeouts in a row. On mocks this now acts in about 19 s, but we have not yet repeated the hang on real Qwen. Other tests on the live stack showed that losing one GPU server is invisible to customers apart from latency (median 481 ms rising to about 810 ms), and that a simulated Jev outage opens the breaker after five requests without a single error reaching customers.
+**Primacy bias in Jev.** Because Jev reads two route options in a fixed order, we tested whether the order changes its answer. We sent each of the 1,989 development messages twice with each order (7,956 calls, 0 failures).
+
+| Measure | Value (95% CI) |
+|---|---:|
+| Route flips when the order is swapped | 1.76% (1.28–2.26) |
+| Disagreement between two same-order calls | 1.03% (0.70–1.38) |
+| Difference (flips beyond noise) | 0.73 pts (0.35–1.13) |
+| Rate of picking the option listed first | 50.0% (49.8–50.3) |
+
+Swapping the order changes the route more often than repeat noise does, but by under one point (about 7 extra flips per 1,000 messages), and Jev shows no preference for the first option. We kept the current order. This tests routes only; the second Jev call that checks replies has not run against real Jev.
+
+**Recovery.** We injected each fault and timed how long the controller took to disable the model.
+
+| Fault | Time to disable | What customers saw |
+|---|---|---|
+| Any fault, mocks | ~6 requests (~3 s) | no false alarms |
+| Outage, bad output, wrong intent (real) | 8.5–12.7 s | no 503 errors |
+| Hang (real) | 186 s | ~31 s waits |
+| Hang after fix (mocks) | ~19 s | not yet run on real |
+| One GPU server lost | none needed | median 481 → ~810 ms |
+| Jev outage (simulated) | 5 requests | no errors |
+
+Time to disable is how long the controller took to take the model out of service; the Jev row is requests until the breaker opened. For the hang we added a 6 s per-call limit and a rule that disables a model after three timeouts in a row.
 
 ## What our testers told us
 
