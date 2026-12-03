@@ -11,15 +11,16 @@ tmp="$(mktemp -d)"
 cat > "$tmp/style.css" <<'CSS'
 @page { size: Letter; margin: 1in; }
 html { font-family: "Times New Roman", "Liberation Serif", Times, serif; font-size: 12pt; line-height: normal; }
-body { margin: 0; text-align: left; }
+body { margin: 0; text-align: justify; }
 h1 { font-size: 14pt; text-align: center; margin: 0 0 4pt; }
 h2 { break-after: avoid; font-size: 12pt; margin: 6pt 0 2pt; }
 p { margin: 0 0 4pt; }
 header { margin: 0; }
-table { border-collapse: collapse; width: 100%; font-size: 12pt; margin: 2pt 0 5pt; }
+table { border-collapse: collapse; width: 100%; font-size: 12pt; margin: 2pt 0 14pt; }
 tr { page-break-inside: avoid; }
 th, td { vertical-align: top; border-top: 0.5pt solid #000; border-bottom: 0.5pt solid #000; padding: 0 4pt; }
 th { text-align: left; }
+td { text-align: left; }
 CSS
 pandoc docs/DISCUSSION.md -s --metadata pagetitle="Smart AI Gateway: Discussion" -c "$tmp/style.css" --embed-resources -o "$tmp/d.html" 2>/dev/null \
   || pandoc docs/DISCUSSION.md -s --self-contained -c "$tmp/style.css" -o "$tmp/d.html"

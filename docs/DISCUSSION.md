@@ -2,7 +2,7 @@
 title: "Smart AI Gateway: Discussion"
 ---
 
-**Team:** Sebastian Villalobos, Verness Chin, Pavlos Baffes, Yanzhen Gao, Jackson Howes, Eric Kim. DSAN 6700 final project.
+**Team:** Sebastian Villalobos, Verness Chin, Pavlos Baffes, Yanzhen Gao, Jackson Howes, Younghoon Kim.
 
 ## What we set out to build
 
@@ -68,5 +68,3 @@ The decision that paid off most was building the monitoring loop against mocks f
 Building replies from approved cards was the other good call. It turned a whole class of model failures, such as invented facts or off-topic text, into at worst a wrong but approved answer. It also made format failures easy to count, which is what exposed how much the first runs were losing.
 
 Some results were humbling. Routing adds only three points, and the model's own confidence is close to useless as a signal. The probe is the most promising result we have, but it is one model on one dataset, and Banking77's labels are known to be noisy. Live testing also turned up gaps we had not planned for. When Postgres went down, customers still got answers, but none of those requests were saved. The small vLLM server could not restart on its own while the large one held the GPU's memory. And when we measured the semantic monitor's baseline (healthy models disagree with Jev on about 38% of messages), it became clear that at our default margin it would eventually flag a healthy model, so its automatic actions stay off.
-
-If we started again, we would run every fault on the real models in the first week, set time limits from measured traffic rather than a single evaluation run, and agree on the evaluation set and how it is graded before building the monitors. Most numbers here come from single runs, and our 300-message fresh test set is still waiting for a human relabel, so we treat the results as evidence, not proof. Still, the core claim holds up under testing: when a model breaks, the gateway notices and routes around it within seconds for most faults, and customers keep getting approved answers.
