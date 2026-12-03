@@ -16,7 +16,7 @@ h1 { font-size: 14pt; text-align: center; margin: 0 0 4pt; }
 h2 { break-after: avoid; font-size: 12pt; margin: 6pt 0 2pt; }
 p { margin: 0 0 4pt; }
 header { margin: 0; }
-table { border-collapse: collapse; width: 100%; font-size: 12pt; margin: 2pt 0 14pt; }
+table { border-collapse: collapse; width: 100%; font-size: 12pt; margin: 14pt 0 14pt; }
 tr { page-break-inside: avoid; }
 th, td { vertical-align: top; border-top: 0.5pt solid #000; border-bottom: 0.5pt solid #000; padding: 0 4pt; }
 th { text-align: left; }
