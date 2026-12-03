@@ -119,7 +119,7 @@ These are the faults that matter in deployment, and they belong to the GPU host.
 | H4 | One server restarts while the other runs | Restart `vllm-large` alone | It may fail its memory check, because the margin is about 0.02 GiB, and stay down. The real version of D1's half. Fix: restart both together | real |
 | H5 | Real format failures | None: run normal traffic | Measured on the full test set (README, [Results on the real models](../README.md#results-on-the-real-models)). On November 26, 25 of 3,080 small replies (0.8%) and 1 large reply failed the check, the small model's on `pending_transfer` and `wrong_amount_of_cash_received`. On November 29, on main, 27 small (0.9%) and 0 large; with #161's schema (merged November 30), 0 and 0. That is far below the 50% a disable needs. Not measured: whether traffic on one of those two intents trips the controller on its own | real |
 
-That's 33 scenarios. 28, groups A to G, need only what exists today and are in `scripts/measure_recovery.py`; 5 (H) need the real models. F1 to F3 run Docker commands, so they run only with `--docker` (and `--compose-file` for the stack's files), on the machine that runs the stack; without it the script skips them. F and G ran on live stacks on December 2 ([below](#measured-on-december-2-2026-f-and-g-on-running-stacks)); only F1 and F3 ran with real Jev and real Qwen.
+That's 33 scenarios. 28, groups A to G, need only what exists today and are in `scripts/measure_recovery.py`; 5 (H) need the real models. F1 to F3 run Docker commands, so they run only with `--docker` (and `--compose-file` for the stack's files), on the machine that runs the stack; without it the script skips them. F and G ran on live stacks on December 2 ([below](#measured-on-december-2-2026-f-and-g-on-running-stacks)); that day only F1 and F3 ran with real Jev and real Qwen. The other six ran on real Jev and real Qwen later, [with network faults](#measured-on-december-23-2026-f2-f4-f5-and-g-with-network-faults-on-real-jev-and-qwen).
 
 ## Order
 
@@ -234,3 +234,36 @@ What it shows:
 - **G2 and G3 say nothing about real vLLM.** A real hung server and a real bad prompt have no injection hook.
 
 Run files are in `~/live-dev/eval/fg/` on the instance.
+
+## Measured on December 2–3, 2026: F2, F4, F5 and G with network faults on real Jev and Qwen
+
+A throwaway stack, `chaos-real`, on the CPU instance: main at `b5f63b9`, real Jev, real Qwen, Postgres, default controller settings, one message every 2 s, one run each. `/v1/faults` cannot break a real model, so each fault was injected outside the app:
+
+| # | Injected as |
+| --- | --- |
+| F2 | TCP connections to the small vLLM server rejected (an outage, **not** the plan's badly formatted replies), then a gateway restart during the cooldown |
+| F4 | Connections to Jev rejected |
+| F5 | 2.5 s network delay towards Jev |
+| G1 | Network delay towards the small server: 3.0 s, then a second run at 1.5 s |
+| G2 | Packets to the small server dropped |
+| G3 | A proxy in front of the small server swapped the system prompt for one that asks for `unknown`. Semantic actions on, baseline 0.384 |
+
+The network rules (`iptables`, `tc netem`) applied only inside the throwaway gateway container. Every chat got 200, with no 503 and no false intervention.
+
+| # | Disabled | Time to disable | Bad replies | What happened |
+| --- | --- | --- | --- | --- |
+| F2 | small | 12.9 s (6 requests) | 0 | The disable survived the restart (2.7 s), 0 bad replies after it. Back 34.4 s after the clear |
+| F4 | none | | 0 | Breaker open after 5 requests (10.1 s); the rule router answered. Jev back 20.8 s after the clear |
+| F5 | none | | 0 | Breaker open after 5 requests (12.1 s). p50 2,380 ms before it opened, 358 ms after. Jev back 22.5 s after the clear |
+| G1, 3.0 s delay | **small** | 20.4 s (3 requests) | 0 | Replies were 6.3 s slower, not 3 s: calls passed the 6 s cap and counted as timeouts. So this run behaved like G2 |
+| G1, 1.5 s delay | none | | 0 | Replies were 1.46 s slower; 1 of 12 chats fell back to the large model. The script flagged "not slower" because its limit is 1.5 s |
+| G2 | small | 20.5 s (3 requests) | 0 | 3 timeouts in a row; the large model answered. Back 52.5 s after the clear |
+| G3 | small | 16.9 s (7 requests) | 7 | Semantic disable. Back 54.4 s after the clear |
+
+What to keep in mind:
+- **G3 did not produce `unknown` replies.** Under the swapped prompt, the small model answered `card_not_working` to all 7 `card_arrival` messages. The semantic monitor still caught it, but barely: 54% disagreement over 13 scored replies, against a limit of 53.4% (baseline 38.4% plus 0.15).
+- **A network delay is not a slow model.** The added latency was not the injected delay in the 3.0 s run, and the cause was not checked.
+- **The rule router sent every message to the small model** during F4 and F5, including the complex test message, as in the earlier mock-Jev runs.
+- One run per scenario, on a few fixed test sentences.
+
+The wrapper that injects these faults (`real_faults.py`, `badprompt.py`) and the run files are in `~/live-dev/eval/fg/` on the instance, not in the repo.

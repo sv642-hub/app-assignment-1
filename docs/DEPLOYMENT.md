@@ -46,6 +46,10 @@ The two vLLM servers. Only the CPU instance can reach them, over the private net
 
 Newest first. Times are UTC.
 
+### 2026-12-03
+
+- **CPU: chaos F2, F4, F5 and G1 to G3 on real Jev and Qwen,** December 2 23:53 to December 3 02:14 (docs/CHAOS_SCENARIOS.md). A throwaway stack, `chaos-real` (port `127.0.0.1:8280`), with `sudo nsenter` used to add `iptables` and `tc` rules inside its gateway container only. It sat idle from about 00:01 to 02:00. It and its volumes are removed. At most 256 TypeSafe calls. The testers' stack was not restarted.
+
 ### 2026-12-02
 
 - **CPU: chaos F and G, 23:18 to 23:43 UTC** (docs/CHAOS_SCENARIOS.md). `live-dev` was updated to `main` at `b5f63b9` and rebuilt; its Postgres and Prometheus were stopped for 60 s each. A second stack, `chaos-fg` (port `127.0.0.1:8280`), ran the mock setups and was removed with its volumes. 62 TypeSafe calls. The testers' stack was not restarted.
