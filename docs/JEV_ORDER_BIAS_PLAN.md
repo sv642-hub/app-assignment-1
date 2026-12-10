@@ -6,7 +6,7 @@ Dec 10, 2026 · Verness Chin
 
 The current result is a clean, well-measured null: on 1,989 Banking77 messages, swapping the order of two options changed Jev's answer 2.0% of the time for routing and 3.6% for the reply check, only 1.3 to 2.5 points above its own same-order noise, and it picked the first option 50.2% and 49.4% of the time. That is a real finding, but a small one, because two well-separated options are an easy task for a judge.
 
-The plan has three layers, each built on the last:
+The plan has three layers, each built on the last (v2 also has a follow-on experiment, v3, where Jev picks a skill or tool from a list of 4 to 16):
 
 1. **Experiment v2.** Make the task hard enough that bias can show: 4 options, near-tie items, standard position-bias benchmarks, prompt variants, and then measure how much order-shuffling, ensembling and calibration buy back per dollar.
 2. **Portfolio piece.** Package v2 as an open-source audit tool (`judge-audit`), a public leaderboard of judge models, a short paper or arXiv preprint, and a live demo inside Forseti's Jev screen.
@@ -73,6 +73,58 @@ The headline output is one chart: accuracy against cost per item for each mitiga
 ### Size and budget
 
 The current runs used about 3,100 to 3,300 tokens per Jev call. A first pass of 300 items per set, 5 calls each, 2 prompt variants and 4 sets is 12,000 Jev calls, about 40 million tokens, roughly three times one December run. With 300 items, each slot's pick rate has a standard error near 1.3 points, enough to see a 5-point lean. Run the free Qwen judges on everything first, then spend Jev calls only on the variants that matter. Jev's per-token price is an open question to check before the run.
+
+## Experiment v3: Jev picks the skill or tool
+
+Routing between two models is the easy case. The more useful task is the one agents face all day: **given a message and a list of 4 to 10 or more skills or tools, pick the right one.** It is a real router job, it gives Jev many options instead of 2, and tool-selection bias is an active research topic: [BiasBusters](https://arxiv.org/html/2510.00307v1) studies bias in which tool an LLM picks, and [Tool Preferences in Agentic LLMs are Unreliable](https://arxiv.org/pdf/2505.18135) looks at how tool descriptions steer the choice. We have not checked how much of this work covers list order for a routing judge, so the first step is a short literature pass; that check is part of the plan, not a finding.
+
+### Questions, written down before the runs
+
+- **H5.** Jev's pick depends on where the correct skill sits in the list, and the dependence grows with list size (4, 8, 12 skills).
+- **H6.** Bias is worse when two skills have overlapping descriptions (for example "card lost" and "card stolen").
+- **H7.** Jev prefers skills whose descriptions are longer or sound more confident, apart from position (description-framing bias).
+- **H8.** Disagreement across shuffled lists flags a wrong pick (the same signal as H4, now with many options).
+
+### Task sets
+
+| Set | Skills in the list | Gold answer |
+| --- | --- | --- |
+| Banking skills (own domain) | Each Banking77 intent becomes a skill with a one-line description ("freeze or replace a lost card"). Lists of 4, 8 and 16: the gold skill, its closest confusable skills, and random fillers. Add a "none of these" skill to test abstaining. | Banking77 label |
+| Gateway skills | The gateway's real actions as skills: answer from policy card, escalate to the large model, hand off to a human, refuse, ask a clarifying question | Hand-labelled on 200 messages by two team members |
+| Public tool-selection benchmark | One or two public tool-retrieval or function-calling sets (pick after the literature pass) | Built in |
+
+### How to shuffle the option order
+
+- **Cyclic rotations for small lists.** For 4 skills, run the 4 rotations, so the gold skill sits in each slot once. A fifth call repeats one order to measure same-order noise, as in the current runs.
+- **Seeded random permutations for long lists.** For 8 and 16 skills, 24 cyclic or random permutations per item is too costly. Draw k = 8 permutations from a fixed seed, **balanced so the gold skill lands in each slot about equally often** (a Latin-square design, not plain random draws, otherwise slot counts drift and add noise). Store the seed and the permutation index, never the text.
+- **Position and identity kept apart.** Log the gold skill's slot and its skill id on every call, so a result can be sliced by slot (position bias) or by skill (skill preference) without a rerun.
+- **Name and ID swaps.** Run each list with skill names visible, with opaque ids (`skill_7`), and with descriptions only, to separate a preference for a name from a preference for a slot.
+- **Held-out description edits.** For H7, rewrite one skill's description longer or more assertive with its meaning unchanged, and see if the pick moves.
+
+### Metrics
+
+The v2 metrics carry over (flip rate, same-order disagreement, their difference, accuracy against gold, bootstrap intervals), plus:
+
+- **Pick rate by slot** against 1/n, and **accuracy by gold slot** (the "lost in the middle" curve, if there is one).
+- **Position consistency** over the k permutations.
+- **Skill-level stability:** share of permutations where the pick is unchanged, per item.
+- **Abstention quality:** how often "none of these" is picked correctly and incorrectly.
+- **Accuracy against list size**, and **cost per correct pick** for shuffle-and-vote and disagreement-to-escalation (k calls against 1).
+- **Description-framing effect:** change in pick rate after the description edit in H7.
+
+### How it fits the product and the pitch
+
+- **Gateway:** a skill picker is a router with more branches. If H8 holds, Jev's disagreement across shuffled lists could decide when the gateway escalates to the large model, which is the router version of the confidence signal already used for token confidence.
+- **Portfolio:** the leaderboard and `judge-audit` gain a "tool and skill selection" track, which is the topic hiring managers at agent companies ask about. One chart: accuracy and position consistency against list size, with and without shuffle-and-vote.
+- **Startup:** it widens the product from judges to **any automated pick among options**: judges, routers, and agent tool choosers. A runtime guard that shuffles options and escalates on disagreement is the same code for all three, and "agents choose tools unreliably, here is the audit" is a clearer pitch than "judges have position bias". Whether buyers pay for it is still untested.
+
+### Budget and next steps
+
+Start with the free Qwen3-1.7B and Qwen3-4B judges on all lists. A Jev pass of 300 items, 3 list sizes and 5 calls each is 4,500 calls, below one December run (7,956), but prompts grow with the list, so check token counts and Jev's price first.
+
+- [ ] Short literature pass on list-order bias in tool selection; cite what is found.
+- [ ] Write skill descriptions for the Banking77 intents and build the 4, 8 and 16 skill lists with a fixed seed.
+- [ ] Extend `evaluate_jev_order.py` to take n options and a permutation schedule.
 
 ## Portfolio piece: four artifacts from one study
 
