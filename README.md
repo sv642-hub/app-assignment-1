@@ -196,7 +196,7 @@ curl -fsS -X POST http://localhost:8080/v1/operator/models/qwen3-1.7b/enable \
 
 ## Run with Docker Compose
 
-Requires Docker with Compose **2.24.0 or newer** for the optional env-file syntax. The clone commands use `main` and apply after this prototype PR is merged.
+Requires Docker with Compose **2.24.0 or newer** for the optional env-file syntax.
 
 ```bash
 git clone https://github.com/sv642-hub/app-assignment-1.git
@@ -206,7 +206,7 @@ docker compose up -d --build --wait
 
 Open [the chat](http://localhost:8080) and click an example or type your own message, then press Enter. The **Health** screen is in the sidebar. [API documentation](http://localhost:8080/docs) and the [health endpoint](http://localhost:8080/v1/health) use the same port.
 
-The stack runs `proxy`, `gateway` and `postgres` for the app. `postgres` keeps request history and the controller's interventions (see [Storage](#storage)). `proxy` is Caddy (pinned to 2.11.7 and the tested multi-platform image digest) with the built React app baked in: [`frontend/Dockerfile`](frontend/Dockerfile) builds it with Node, then copies only the static files into the Caddy image. Caddy serves the app at `/` and proxies `/v1/*`, `/docs`, `/redoc` and `/openapi.json` to `gateway`. Only Caddy publishes a host port (`8080`); gateway port `8000` and Postgres port `5432` stay inside the Compose network. All services restart unless stopped. The gateway starts once Postgres is healthy, and the proxy once the gateway is healthy. A fourth service, `prometheus`, collects gateway metrics; see [Metrics and Prometheus](#metrics-and-prometheus).
+The stack runs `proxy`, `gateway` and `postgres` for the app. `postgres` keeps request history and the controller's interventions (see [Storage](#storage)). `proxy` is Caddy (pinned to 2.11.7 and the tested multi-platform image digest) with the built React app baked in: [`frontend/Dockerfile`](frontend/Dockerfile) builds it with Node, then copies only the static files into the Caddy image. Caddy serves the app at `/` and proxies `/v1/*`, `/docs`, `/redoc` and `/openapi.json` to `gateway`. Only Caddy publishes a host port (`8080`); gateway port `8000` and Postgres port `5432` stay inside the Compose network. All services restart unless stopped. The gateway starts once Postgres is healthy, and the proxy once the gateway is healthy. `prometheus` collects gateway metrics and `grafana` draws them; see [Metrics and Prometheus](#metrics-and-prometheus).
 
 ```bash
 docker compose ps
