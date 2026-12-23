@@ -33,16 +33,16 @@ Two choices shaped everything else. First, every outside dependency (Jev and bot
 
 The gateway's gain is modest, and part of it may come from the schema change, which the small-model baseline predates. Jev's routing helps a little and does not come close to the oracle. The probe row is a replay of saved answers, not a live measurement. The small model's own token probability separates right from wrong answers poorly (AUROC 0.681), while a linear probe on its internal activations reaches 0.981. Reading activations from the serving engine doubled latency, so the live version uses a separate scoring server. That code is merged and switched off, and the server has not run yet.
 
-**Primacy bias in Jev.** Because Jev reads two route options in a fixed order, we tested whether the order changes its answer. We sent each of the 1,989 development messages twice with each order (7,956 calls, 0 failures).
+**Primacy bias in Jev.** Because Jev reads two route options in a fixed order, we tested whether the order changes its answer. We sent each of the 1,989 development messages twice with each order, on November 29 and again on December 3 (7,956 calls each, 0 failures). On December 3 we also ran the same test on the second Jev call, which checks the reply.
 
-| Measure | Value (95% CI) |
-|---|---:|
-| Route flips when the order is swapped | 1.76% (1.28–2.26) |
-| Disagreement between two same-order calls | 1.03% (0.70–1.38) |
-| Difference (flips beyond noise) | 0.73 pts (0.35–1.13) |
-| Rate of picking the option listed first | 50.0% (49.8–50.3) |
+| Measure | Route, Nov 29 | Route, Dec 3 | Reply check, Dec 3 |
+|---|---:|---:|---:|
+| Flips when the order is swapped | 1.76% | 2.01% | 3.57% |
+| Disagreement between two same-order calls | 1.03% | 0.75% | 1.03% |
+| Difference (flips beyond noise), 95% CI | 0.73 pts (0.35–1.13) | 1.26 pts (0.75–1.81) | 2.54 pts (1.89–3.27) |
+| Rate of picking the option listed first | 50.0% | 50.2% | 49.4% |
 
-Swapping the order changes the route more often than repeat noise does, but by under one point (about 7 extra flips per 1,000 messages), and Jev shows no preference for the first option. We kept the current order. This tests routes only, and the second Jev call that checks replies has not run against real Jev.
+Swapping the order changes the route more often than repeat noise does, in every run. For the route question the excess is about one point (7 to 13 extra flips per 1,000 messages), and Jev shows no preference for the first option. The December 3 difference is higher than November 29's by 0.53 pts (interval 0.05–1.03); the runs cannot say whether the changed label description or Jev itself caused it. The reply check is affected more, and it reverses its `route` and `fit` options together, so its flips cannot be blamed on route order alone. Most replies in that run were the fixed "no policy card" text (1,307 of 1,989). We kept the current order, and the reply check stays off by default.
 
 **Recovery.** We injected each fault and timed how long the controller took to disable the model.
 
