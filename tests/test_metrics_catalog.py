@@ -467,11 +467,11 @@ def test_proposals_are_called_proposals_in_the_docs():
 
 
 def test_the_layout_list_names_the_catalog_files():
-    agents = (ROOT / "AGENTS.md").read_text()
+    layout = (ROOT / "docs/CODE_LAYOUT.md").read_text()
     for needed in (
         "config/metrics.yaml",
         "metrics_catalog.py",
         "docs/METRICS.md",
         "build_metrics_docs.py",
     ):
-        assert needed in agents, needed
+        assert needed in layout, needed

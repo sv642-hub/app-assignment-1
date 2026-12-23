@@ -75,12 +75,13 @@ def test_a_bound_secret_never_reaches_the_line(capsys) -> None:
 def test_exception_is_logged_by_type_only(capsys) -> None:
     configure_logging("INFO", "json")
     try:
-        raise ValueError("card 4111 leaked in the message")
+        raise ValueError("card 4111-1111 leaked in the message")
     except ValueError:
         logger.opt(exception=True).error("failed")
     [entry] = lines(capsys)
     assert entry["error_type"] == "ValueError"
-    assert "4111" not in json.dumps(entry)
+    # Hyphens, because a bare "4111" can appear inside the timestamp.
+    assert "4111-1111" not in json.dumps(entry)
 
 
 def test_stdlib_logging_goes_through_loguru(capsys) -> None:
@@ -135,7 +136,8 @@ def test_no_log_line_has_the_customers_message_or_the_reply(settings, capsys) ->
         response = client.post("/v1/chat", json={"message": SECRET_MESSAGE})
     reply = response.json()["reply"]
     err = capsys.readouterr().err
-    assert "4111" not in err
+    # Hyphens, because a bare "4111" can appear in a timestamp or request ID.
+    assert "4111-1111" not in err
     assert SECRET_MESSAGE not in err
     assert reply not in err
 
