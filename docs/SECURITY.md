@@ -34,7 +34,7 @@ What could leak, and how:
 | --- | --- |
 | The model's reply carries private data out | The reply comes from the card, not the model. Even so, the model has nothing private to leak: its prompt is public and it has no access to other customers' messages (each call stands alone) |
 | One customer reads another's reply | `GET /v1/requests/{id}` has no login, so **anyone who has a request's ID can read that reply**. IDs are random UUIDs (`uuid4`), so they cannot be guessed, but they are not secret once shared. The stored reply holds a policy answer, no message text and no personal data. See the ownership section |
-| Secrets in logs, images, the repository | Keys live only in the `env/` files on the instance (mode 600, ignored by Git). The Jev and vLLM keys are `SecretStr`, never logged. The database URL is kept out of logs and error messages. The Dockerfile copies only `src/`, `config/` and the README, so no `env/` file is in the image. A secret scan in CI is **not in place yet** (planned: gitleaks) |
+| Secrets in logs, images, the repository | Keys live only in the `env/` files on the instance (mode 600, ignored by Git). The Jev and vLLM keys are `SecretStr`, never logged. The database URL is kept out of logs and error messages. The Dockerfile copies only `src/`, `config/` and the README, so no `env/` file is in the image. CI and pre-commit scan the Git history with gitleaks (`.gitleaks.toml`) |
 | Jev receives the message | When `APP_JEV_MODE=real`, each message goes to TypeSafe, a third party, over HTTPS. This is the one place customer text leaves our machines. The tester brief says to use made-up details only. The optional reply-check call sends the reply as well |
 | Traffic in transit | Until the HTTPS Caddyfile merges the app is served on plain HTTP at port 8080: a network observer could read messages. This is stated to testers in `USER_BRIEF.md`. **PENDING:** change this line when HTTPS is live |
 | Operator routes | Behind `APP_OPERATOR_TOKEN`: 403 when unset, 401 for a wrong token. The gateway refuses the public demo token in production |
@@ -56,7 +56,7 @@ What this costs, and what a real product would need:
 | --- | --- |
 | Anyone with a request ID can read that reply | Tie each request to an owner (a user ID column and a check on `GET /v1/requests/{id}`), or an unguessable per-session token |
 | No way to delete one user's data | A user ID on every row, and a delete route. Today the only delete is of the whole volume |
-| No rate limit per user | A per-user limit, and a 429 with `Retry-After`. Not in place yet |
+| Rate limit is per client address, not per user | A per-user limit. The per-client token bucket (`ratelimit.py`, 429 with `Retry-After`) is in place; it is in memory, so each copy counts on its own (see `docs/KUBERNETES.md`) |
 | Plain HTTP until HTTPS merges | HTTPS and a cookie with `Secure` and `HttpOnly` |
 | Real Jev sees the text | A data-processing agreement with the provider, or a self-hosted router |
 

@@ -2,7 +2,7 @@
 
 The list of faults the gateway should survive, what it should do in each, and what to measure. It turns the diagram's "About 20 scenarios; detection and recovery times over many runs; false interventions" into a plan.
 
-**Status: groups A to E are built and measured once on a local stack with the mock models (C ten times); see [Measured on November 27](#measured-on-november-27-2026).** `scripts/measure_recovery.py` runs each of A1–E4 by name (`--scenario D4`, or `--group C`); `scripts/chaos_demo.py` still runs the three original faults once each, for the demo. F, G and H are still a plan.
+**Status: groups A to E are built and measured once on a local stack with the mock models (C ten times); see [Measured on November 27](#measured-on-november-27-2026).** `scripts/measure_recovery.py` runs each of A1–E4 by name (`--scenario D4`, or `--group C`); `scripts/chaos_demo.py` still runs the three original faults once each, for the demo. F and G are built and measured (December 2 and 3, below); H1 to H4 were measured on the real models on December 2 (below).
 
 Owner: Pavlos (scenarios and fault hooks). The other owners are named where a scenario touches their area.
 
