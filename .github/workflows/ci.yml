@@ -153,6 +153,29 @@ jobs:
         if: always()
         run: docker compose down
 
+  # Known-vulnerability scan of the locked dependencies. It runs on every push
+  # and pull request but does not gate the image publish: a CVE published
+  # tomorrow should show red here, not stop a release of unchanged code.
+  # Frontend dev tools (vitest, jsdom) are not shipped, so only what the built
+  # app uses (`--omit=dev`) is checked.
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.13"
+      - name: Audit the Python lockfile (pip-audit)
+        run: |
+          uv export --frozen --no-hashes --no-emit-project > /tmp/requirements.txt
+          uvx pip-audit==2.10.1 -r /tmp/requirements.txt --no-deps --disable-pip
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Audit the frontend lockfile (npm audit, shipped packages)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
   # Publishes the gateway and proxy images once every check above passed, tagged
   # with the commit sha (and, on a `vX.Y.Z` tag push, the version too). The
   # gateway image is then pulled back and smoke-tested. Pull requests from forks
