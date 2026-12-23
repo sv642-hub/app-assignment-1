@@ -8,6 +8,7 @@ uses [semantic versioning](https://semver.org/). The version lives only in
 ## [Unreleased]
 
 ### Fixed
+- README, `docs/SECURITY.md` and `docs/CHAOS_SCENARIOS.md` no longer say that real Qwen, the gitleaks scan, the rate limit and chaos groups F and G are missing.
 - `scripts/measure_recovery.py` no longer fails on a stack with real Qwen when it clears faults before a run, so F1, F3, F4 and F5 can run there.
 
 ### Added
