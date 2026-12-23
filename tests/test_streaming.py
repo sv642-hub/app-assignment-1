@@ -124,14 +124,14 @@ def test_an_unexpected_failure_is_a_500_event_without_details(settings, capsys) 
     with TestClient(create_app(settings)) as client:
 
         async def boom(message, progress=None):
-            raise RuntimeError("secret internal detail 4111")
+            raise RuntimeError("secret internal detail")
 
         client.app.state.gateway.chat = boom
         seen = events(client.post("/v1/chat/stream", json={"message": "hi"}))
     name, data = seen[-1]
     assert (name, data["status"], data["code"]) == ("error", 500, "internal_error")
-    assert "4111" not in json.dumps(data)
-    assert "4111" not in capsys.readouterr().err
+    assert "secret internal detail" not in json.dumps(data)
+    assert "secret internal detail" not in capsys.readouterr().err
     assert "X-Request-ID" in data["message"]
 
 
